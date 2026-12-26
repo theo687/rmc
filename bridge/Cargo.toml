@@ -1,0 +1,21 @@
+[package]
+name = "claude-matrix-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "query"] }
+rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+schemars = "1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "net"] }
+
+[profile.release]
+strip = true
+lto = "thin"

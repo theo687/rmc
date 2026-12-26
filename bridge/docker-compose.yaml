@@ -1,0 +1,99 @@
+# Claude ↔ Matrix Bridge auf dem Raspberry Pi.
+#
+# Besonderheit gegenüber deinen anderen Stacks:
+# - Der Sidecar nutzt FUNNEL, die Bridge ist also aus dem Internet erreichbar
+#   (nötig, weil Claude aus der Cloud zugreift). Schutz: API-Key.
+# - Die Bridge teilt sich das Netzwerk des Sidecars, damit sie selbst
+#   synapse.whale-wezen.ts.net im Tailnet erreicht.
+
+name: claude-matrix-bridge
+
+services:
+  # Tailscale-Sidecar: einziger Zugang zur Bridge
+  claude-matrix-bridge-ts:
+    image: tailscale/tailscale:latest
+    container_name: claude-matrix-bridge-ts
+    restart: unless-stopped
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}              # → .env
+      - TS_HOSTNAME=claude-matrix-bridge
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_SERVE_CONFIG=/config/serve.json
+      - TS_AUTH_ONCE=true
+      - TS_USERSPACE=false                    # echtes TUN für ausgehende Verbindungen ins Tailnet
+      - TS_ACCEPT_DNS=true                    # MagicDNS für synapse.whale-wezen.ts.net
+    volumes:
+      - /home/theo/claude-matrix-bridge/tailscale:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    configs:
+      - source: claude-matrix-bridge-ts-serve
+        target: /config/serve.json
+    cap_add:
+      - NET_ADMIN
+    dns_search: []
+    networks:
+      - claude-matrix-bridge-net
+    healthcheck:
+      test: ["CMD", "tailscale", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    labels:
+      - "com.docker.compose.project=claude-matrix-bridge"
+      - "description=Tailscale-Sidecar (Funnel) für die Claude-Matrix-Bridge"
+      - "tailscale.url=https://claude-matrix-bridge.whale-wezen.ts.net"
+
+  # MCP-Server, lauscht nur auf localhost im Netzwerk des Sidecars
+  claude-matrix-bridge:
+    build: .
+    image: claude-matrix-bridge:local
+    container_name: claude-matrix-bridge
+    restart: unless-stopped
+    network_mode: "service:claude-matrix-bridge-ts"
+    depends_on:
+      claude-matrix-bridge-ts:
+        condition: service_healthy
+    environment:
+      # Bewusst einzeln statt env_file, damit TS_AUTHKEY nicht in diesem Container landet
+      - BRIDGE_API_KEY=${BRIDGE_API_KEY}            # → .env
+      - MATRIX_BOT_USER=${MATRIX_BOT_USER}          # → .env
+      - MATRIX_BOT_PASSWORD=${MATRIX_BOT_PASSWORD}  # → .env
+      - MATRIX_OWNER_ID=${MATRIX_OWNER_ID}          # → .env
+      - MATRIX_HOMESERVER=https://synapse.whale-wezen.ts.net
+      - PUBLIC_HOSTNAME=claude-matrix-bridge.whale-wezen.ts.net
+      - LISTEN=127.0.0.1:8080
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # Das Image hat weder wget noch curl, das Binary prüft sich selbst
+      test: ["CMD", "/usr/local/bin/claude-matrix-bridge", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    labels:
+      - "com.docker.compose.project=claude-matrix-bridge"
+      - "description=MCP-Server, über den Claude per Matrix Nachrichten schickt und liest"
+
+networks:
+  claude-matrix-bridge-net:
+    name: claude-matrix-bridge-net
+    driver: bridge
+
+# Braucht Docker Compose >= 2.23
+configs:
+  claude-matrix-bridge-ts-serve:
+    content: |
+      {
+        "TCP": { "443": { "HTTPS": true } },
+        "Web": {
+          "$${TS_CERT_DOMAIN}:443": {
+            "Handlers": { "/": { "Proxy": "http://127.0.0.1:8080" } }
+          }
+        },
+        "AllowFunnel": { "$${TS_CERT_DOMAIN}:443": true }
+      }
