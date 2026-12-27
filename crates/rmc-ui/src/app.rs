@@ -23,6 +23,7 @@ use crate::{
     room_settings::RoomSettings,
     rooms::RoomFilter,
     search::MessageSearch,
+    settings::ProfileEdit,
     settings::Settings,
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
@@ -123,6 +124,7 @@ pub(crate) struct AppView {
     /// `None` im Demo-Betrieb: dann wird nichts gespeichert.
     pub settings_path: Option<PathBuf>,
     pub show_settings: bool,
+    pub profile_edit: Option<ProfileEdit>,
     /// Einstellungen des offenen Raums; liegen über der Unterhaltung.
     pub room_settings: Option<RoomSettings>,
     /// In schmalen Fenstern ausgeklappte Raumliste.
@@ -249,6 +251,7 @@ impl AppView {
             backdrop: Backdrop::default(),
             settings_path,
             show_settings: false,
+            profile_edit: None,
             room_settings: None,
             side_open: false,
             room_menu: false,
@@ -286,6 +289,7 @@ impl AppView {
                     self.thumbnails.clear(cx);
                     self.avatars.clear(cx);
                     self.profile = (None, None);
+                    self.profile_edit = None;
                     self.open.clear();
                     self.reply_to = None;
                     self.editing = None;
@@ -364,7 +368,15 @@ impl AppView {
             CoreEvent::Profile {
                 display_name,
                 avatar_url,
-            } => self.profile = (display_name, avatar_url),
+            } => {
+                self.profile = (display_name, avatar_url);
+                if let Some(edit) = &mut self.profile_edit {
+                    edit.stale = true;
+                }
+            }
+            CoreEvent::ProfileChanged { change, error } => {
+                self.profile_change_finished(change, error.as_deref(), cx);
+            }
             CoreEvent::Spaces(spaces) => {
                 if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
                     self.space = None;
@@ -789,7 +801,7 @@ impl AppView {
                 .child("Sitzung wird geladen…");
         }
         if self.show_settings {
-            return self.render_settings(cx);
+            return self.render_settings(window, cx);
         }
         if let Some(settings) = &self.room_settings {
             return self.render_room_settings(settings, window, cx);
@@ -928,6 +940,7 @@ pub fn run(
                         view.update(cx, |view, cx| {
                             view.follow_accepted_invite(window, cx);
                             view.refresh_room_fields(window, cx);
+                            view.refresh_profile_field(window, cx);
                         });
                     });
                 }

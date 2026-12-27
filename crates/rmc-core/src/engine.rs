@@ -363,7 +363,7 @@ async fn supervise_sync(client: Client, sync: Arc<SyncService>, events: Events) 
     }
 }
 
-async fn own_profile(client: Client, events: Events) {
+pub(crate) async fn own_profile(client: Client, events: Events) {
     // Ohne Netz bleibt es bei der Nutzer-ID aus `SessionState`.
     if let Ok(profile) = client.account().fetch_user_profile().await {
         let text = |key: &str| {
@@ -494,6 +494,13 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 known_room(&session.client, &room_id)?,
                 session.notifications.clone(),
                 session.stale.clone(),
+                change,
+                events.clone(),
+            ));
+        }
+        Command::ChangeProfile { change } => {
+            session.tasks.spawn(room_details::change_profile(
+                session.client.clone(),
                 change,
                 events.clone(),
             ));

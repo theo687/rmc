@@ -314,6 +314,10 @@ fn handle(view: &mut View, event: CoreEvent) {
             Some(error) => println!("! {change:?}: {error}"),
             None => println!("* Geändert: {change:?}"),
         },
+        CoreEvent::ProfileChanged { change, error } => match error {
+            Some(error) => println!("! {change:?}: {error}"),
+            None => println!("* Profil geändert: {change:?}"),
+        },
         CoreEvent::Error { message } => println!("! {message}"),
         CoreEvent::Spaces(spaces) => {
             println!("* Spaces: {}", spaces.len());

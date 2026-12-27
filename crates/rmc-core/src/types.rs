@@ -13,6 +13,15 @@ pub struct CoreConfig {
     pub data_dir: PathBuf,
 }
 
+/// Änderung am eigenen Profil.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileChange {
+    /// Neuer Anzeigename.
+    Name(String),
+    /// Neues Profilbild aus dieser Datei; `None` entfernt es.
+    Avatar(Option<PathBuf>),
+}
+
 /// Auftrag der Oberfläche an den Kern.
 #[derive(Clone)]
 pub enum Command {
@@ -104,6 +113,11 @@ pub enum Command {
     ChangeRoom {
         room_id: String,
         change: RoomChange,
+    },
+    /// Eigenes Profil ändern; Antwort ist `CoreEvent::ProfileChanged`, danach
+    /// folgt bei Erfolg `CoreEvent::Profile`.
+    ChangeProfile {
+        change: ProfileChange,
     },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
@@ -204,6 +218,7 @@ impl fmt::Debug for Command {
                 .debug_struct("ChangeRoom")
                 .field("room_id", room_id)
                 .finish_non_exhaustive(),
+            Self::ChangeProfile { .. } => f.write_str("ChangeProfile"),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
@@ -287,6 +302,12 @@ pub enum CoreEvent {
     RoomChanged {
         room_id: String,
         change: RoomChange,
+        /// Grund, falls es nicht geklappt hat.
+        error: Option<String>,
+    },
+    /// Ausgang von `ChangeProfile`.
+    ProfileChanged {
+        change: ProfileChange,
         /// Grund, falls es nicht geklappt hat.
         error: Option<String>,
     },

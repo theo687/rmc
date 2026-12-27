@@ -10,9 +10,9 @@ use std::{
 
 use rmc_core::{
     Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Member, MemberRole,
-    MentionNames, Message, NotificationMode, Reaction, RecoveryState, ReplyPreview, RoomChange,
-    RoomDetails, RoomRights, RoomSummary, SearchHit, Secret, SendState, SessionState, Space,
-    SyncState, TimelineItem, TimelineKind, VerificationState,
+    MentionNames, Message, NotificationMode, ProfileChange, Reaction, RecoveryState, ReplyPreview,
+    RoomChange, RoomDetails, RoomRights, RoomSummary, SearchHit, Secret, SendState, SessionState,
+    Space, SyncState, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -429,6 +429,8 @@ struct Demo {
     left: Vec<String>,
     /// Einstellungen und Mitglieder der Räume, die schon angesehen wurden.
     settings: HashMap<String, (RoomDetails, Vec<Member>)>,
+    /// Eigener Anzeigename und Profilbild, soweit geändert.
+    profile: (Option<String>, Option<String>),
 }
 
 impl Demo {
@@ -644,6 +646,26 @@ impl Demo {
         ]
     }
 
+    fn change_profile(&mut self, change: ProfileChange) -> Vec<CoreEvent> {
+        match &change {
+            ProfileChange::Name(name) => self.profile.0 = Some(name.clone()),
+            // Die Demo liefert zu jeder Adresse dasselbe Beispielbild.
+            ProfileChange::Avatar(path) => {
+                self.profile.1 = path.as_ref().map(|_| "mxc://demo/avatar".to_owned());
+            }
+        }
+        vec![
+            CoreEvent::ProfileChanged {
+                change,
+                error: None,
+            },
+            CoreEvent::Profile {
+                display_name: self.profile.0.clone(),
+                avatar_url: self.profile.1.clone(),
+            },
+        ]
+    }
+
     fn change_room(&mut self, room_id: String, change: RoomChange) -> Vec<CoreEvent> {
         let Some((details, members)) = self.settings(&room_id) else {
             return Vec::new();
@@ -778,6 +800,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 diffs: vec![ListDiff::PushBack { value }],
             }]
         }
+        Command::ChangeProfile { change } => demo.change_profile(change),
         Command::RequestVerification | Command::AcceptVerification => {
             let emojis = [
                 ("🐶", "Dog"),

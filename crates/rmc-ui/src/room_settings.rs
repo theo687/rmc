@@ -93,7 +93,7 @@ fn check_invite(user_id: &str, members: &[Member]) -> Result<(), &'static str> {
 
 /// Neuer Feldinhalt, wenn der Server einen anderen Wert meldet. Was gerade
 /// bearbeitet wird, bleibt stehen.
-fn refreshed(field: &str, saved: &str, server: &str) -> Option<String> {
+pub(crate) fn refreshed(field: &str, saved: &str, server: &str) -> Option<String> {
     (field == saved && field != server).then(|| server.to_owned())
 }
 

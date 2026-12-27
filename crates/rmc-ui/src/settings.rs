@@ -2,15 +2,22 @@
 
 use std::{fs, path::Path, path::PathBuf};
 
-use gpui_kit::component::{button::Button, scroll::ScrollableElement as _};
+use gpui_kit::component::{
+    Disableable as _,
+    button::Button,
+    input::{InputEvent, InputState},
+    scroll::ScrollableElement as _,
+};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{RecoveryState, SessionState, SyncState};
+use rmc_core::{Command, ProfileChange, RecoveryState, SessionState, SyncState};
 
 use crate::{
     app::AppView,
     background::{self, Background, PATTERNS, SOLIDS},
     crypto::CryptoPrompt,
     format,
+    login::form_field,
+    room_settings::refreshed,
     theme::{
         self, Colors, Glyph, HEADER_HEIGHT, RADIUS, TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL,
         TypeScale as _, colors,
@@ -157,6 +164,17 @@ impl Settings {
     }
 }
 
+/// Feld für den Anzeigenamen und laufende Änderungen am eigenen Profil.
+pub(crate) struct ProfileEdit {
+    name: Entity<InputState>,
+    /// Zuletzt vom Server übernommener Name.
+    saved: String,
+    busy: Vec<ProfileChange>,
+    /// Ein neuer Stand wartet darauf, ins Feld übernommen zu werden.
+    pub stale: bool,
+    _subscription: Subscription,
+}
+
 impl AppView {
     /// Übernimmt geänderte Einstellungen sofort und speichert sie.
     pub(crate) fn change_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
@@ -205,8 +223,170 @@ impl AppView {
         self.close_room_settings();
         self.side_open = false;
         self.room_menu = false;
+        let saved = self.profile.0.clone().unwrap_or_default();
+        let name = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Wie andere dich sehen");
+            input.set_value(saved.clone(), window, cx);
+            input
+        });
+        let subscription = cx.subscribe_in(&name, window, |this, _, event, _, cx| match event {
+            InputEvent::PressEnter { .. } => this.save_display_name(cx),
+            _ => cx.notify(),
+        });
+        // Eine noch laufende Änderung bleibt als solche sichtbar.
+        let busy = self.profile_edit.take().map(|edit| edit.busy);
+        self.profile_edit = Some(ProfileEdit {
+            name,
+            saved,
+            busy: busy.unwrap_or_default(),
+            stale: false,
+            _subscription: subscription,
+        });
         // Damit Esc in der Ansicht ankommt.
         self.focus_view(window, cx);
+    }
+
+    /// Übernimmt den Namen vom Server, ohne Getipptes zu überschreiben.
+    pub(crate) fn refresh_profile_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.profile.0.clone().unwrap_or_default();
+        let Some(edit) = &mut self.profile_edit else {
+            return;
+        };
+        if !std::mem::take(&mut edit.stale) {
+            return;
+        }
+        if let Some(value) = refreshed(&edit.name.read(cx).value(), &edit.saved, &server) {
+            edit.name
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        edit.saved = server;
+    }
+
+    /// Schickt eine Änderung ab, sofern keine derselben Art läuft.
+    fn change_profile(&mut self, change: ProfileChange, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.profile_edit
+            && !edit.busy.iter().any(|busy| same_kind(busy, &change))
+        {
+            edit.busy.push(change.clone());
+            self.error = None;
+            (self.send)(Command::ChangeProfile { change });
+        }
+        cx.notify();
+    }
+
+    /// Der eingetippte Name, sofern er sich speichern lässt.
+    fn edited_name(&self, cx: &App) -> Option<String> {
+        let edit = self.profile_edit.as_ref()?;
+        let value = edit.name.read(cx).value();
+        let value = value.trim();
+        (!value.is_empty() && value != edit.saved).then(|| value.to_owned())
+    }
+
+    fn save_display_name(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = self.edited_name(cx) {
+            self.change_profile(ProfileChange::Name(name), cx);
+        }
+    }
+
+    pub(crate) fn profile_change_finished(
+        &mut self,
+        change: ProfileChange,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = &mut self.profile_edit {
+            edit.busy.retain(|busy| !same_kind(busy, &change));
+        }
+        match error {
+            Some(error) => self.error = Some(format!("Profil nicht geändert: {error}").into()),
+            None => {
+                let notice = match change {
+                    ProfileChange::Name(_) => "Anzeigename gespeichert",
+                    ProfileChange::Avatar(Some(_)) => "Profilbild geändert",
+                    ProfileChange::Avatar(None) => "Profilbild entfernt",
+                };
+                self.show_notice(notice.into(), cx);
+            }
+        }
+    }
+
+    fn pick_profile_avatar(&mut self, cx: &mut Context<Self>) {
+        let choice = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Auswählen".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let result = choice.await;
+            let _ = view.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.change_profile(ProfileChange::Avatar(Some(path)), cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    this.error = Some(format!("Dateidialog: {error}").into());
+                    cx.notify();
+                }
+                // Abgebrochen.
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Profilbild und Anzeigename.
+    fn account_profile(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let edit = self.profile_edit.as_ref()?;
+        let c = colors(cx);
+        let busy_avatar = edit
+            .busy
+            .iter()
+            .any(|change| matches!(change, ProfileChange::Avatar(_)));
+        let saving = edit
+            .busy
+            .iter()
+            .any(|change| matches!(change, ProfileChange::Name(_)));
+        let has_avatar = self.profile.1.is_some();
+        let text = match (busy_avatar, has_avatar) {
+            (true, _) => "Wird geändert…",
+            (false, true) => "Sehen alle, mit denen du schreibst",
+            (false, false) => "Noch keines gewählt",
+        };
+        let label = if has_avatar { "Ändern" } else { "Auswählen" };
+        let avatar = setting_row("Profilbild", text, &c)
+            .children(has_avatar.then(|| {
+                pill("remove-avatar", "Entfernen", Look::Quiet, px(36.), cx)
+                    .disabled(busy_avatar)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_profile(ProfileChange::Avatar(None), cx);
+                    }))
+            }))
+            .child(
+                pill("pick-avatar", label, Look::Edge, px(36.), cx)
+                    .disabled(busy_avatar)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_profile_avatar(cx))),
+            );
+        let name = form_field("Anzeigename", &edit.name, false, saving, false, window, cx);
+        let save = (saving || self.edited_name(cx).is_some()).then(|| {
+            let label = if saving {
+                "Wird gespeichert…"
+            } else {
+                "Speichern"
+            };
+            div().flex().child(
+                pill("save-name", label, Look::Primary, px(40.), cx)
+                    .disabled(saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_display_name(cx))),
+            )
+        });
+        Some(
+            section("Profil", &c)
+                .child(avatar)
+                .child(name.mt_4())
+                .children(save.map(|save| save.mt_4())),
+        )
     }
 
     fn setting_switch(
@@ -418,7 +598,7 @@ impl AppView {
         ]
     }
 
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let user_id = match &self.session {
             SessionState::LoggedIn { user_id } => user_id.as_str(),
@@ -521,13 +701,21 @@ impl AppView {
             this.show_settings = false;
             cx.notify();
         }));
+        let profile = self.account_profile(window, cx);
         settings_page(
             "Einstellungen",
             close,
-            [account, security, notifications, looks],
+            std::iter::once(account)
+                .chain(profile)
+                .chain([security, notifications, looks]),
             cx,
         )
     }
+}
+
+/// Zwei Änderungen am selben Teil des Profils.
+fn same_kind(a: &ProfileChange, b: &ProfileChange) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
 /// Seite im Hauptbereich: Kopfzeile, darunter die Abschnitte in einer Spalte.

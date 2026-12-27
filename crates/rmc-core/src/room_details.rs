@@ -19,7 +19,10 @@ use tokio::sync::Notify;
 
 use crate::engine::{Events, emit, report};
 use crate::media;
-use crate::{CoreEvent, Member, MemberRole, NotificationMode, RoomChange, RoomDetails, RoomRights};
+use crate::{
+    CoreEvent, Member, MemberRole, NotificationMode, ProfileChange, RoomChange, RoomDetails,
+    RoomRights,
+};
 
 const MAX_AVATAR: u64 = 10 * 1024 * 1024;
 /// Viele Beitritte auf einmal lösen nur ein Neuladen der Mitglieder aus.
@@ -255,6 +258,13 @@ async fn apply(room: &Room, settings: &NotificationSettings, change: &RoomChange
 }
 
 async fn upload_avatar(room: &Room, path: &Path) -> Result<()> {
+    let (mime, data) = read_avatar(path).await?;
+    room.upload_avatar(&mime, data, None).await?;
+    Ok(())
+}
+
+/// Bilddatei für ein Raum- oder Profilbild, mit erkanntem Typ.
+async fn read_avatar(path: &Path) -> Result<(mime_guess::Mime, Vec<u8>)> {
     let unreadable = || format!("{} ist nicht lesbar", path.display());
     let size = tokio::fs::metadata(path)
         .await
@@ -265,9 +275,36 @@ async fn upload_avatar(room: &Room, path: &Path) -> Result<()> {
     }
     let data = tokio::fs::read(path).await.with_context(unreadable)?;
     let Some(mime) = media::image_mime(&data) else {
-        bail!("Als Raumbild gehen nur PNG, JPEG, GIF und WebP");
+        bail!("Als Bild gehen nur PNG, JPEG, GIF und WebP");
     };
-    room.upload_avatar(&mime, data, None).await?;
+    Ok((mime, data))
+}
+
+pub(crate) async fn change_profile(client: Client, change: ProfileChange, events: Events) {
+    let result = apply_profile(&client, &change).await;
+    let changed = result.is_ok();
+    emit(
+        &events,
+        CoreEvent::ProfileChanged {
+            change,
+            error: result.err().map(|error| explain(&error)),
+        },
+    );
+    if changed {
+        crate::engine::own_profile(client, events).await;
+    }
+}
+
+async fn apply_profile(client: &Client, change: &ProfileChange) -> Result<()> {
+    let account = client.account();
+    match change {
+        ProfileChange::Name(name) => account.set_display_name(Some(name)).await?,
+        ProfileChange::Avatar(Some(path)) => {
+            let (mime, data) = read_avatar(path).await?;
+            account.upload_avatar(&mime, data).await?;
+        }
+        ProfileChange::Avatar(None) => account.set_avatar_url(None).await?,
+    }
     Ok(())
 }
 
