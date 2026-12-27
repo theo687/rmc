@@ -7109,7 +7109,8 @@ dependencies = [
 name = "rmc-desktop"
 version = "0.1.0"
 dependencies = [
- "gpui-kit",
+ "dirs 6.0.0",
+ "rmc-core",
  "rmc-ui",
 ]
 

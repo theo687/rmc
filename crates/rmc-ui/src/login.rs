@@ -6,7 +6,7 @@ use gpui_kit::component::{
     input::Input,
 };
 use gpui_kit::*;
-use rmc_core::SessionState;
+use rmc_core::{Command, SessionState};
 
 use crate::app::AppView;
 
@@ -51,6 +51,18 @@ impl AppView {
                             })
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.login(window, cx))),
+                    )
+                    // Etwa wenn der Server beim Start nicht erreichbar war.
+                    .child(
+                        Button::new("restore")
+                            .ghost()
+                            .label("Gespeicherte Sitzung laden")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                (this.send)(Command::RestoreSession);
+                                cx.notify();
+                            })),
                     ),
             )
     }

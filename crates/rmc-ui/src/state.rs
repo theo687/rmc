@@ -8,6 +8,8 @@ use rmc_core::{ListDiff, TimelineItem, TimelineKind};
 pub const OPEN_ROOM_LIMIT: usize = 3;
 /// Nachrichten desselben Absenders innerhalb dieser Spanne werden gruppiert.
 const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
+/// Versuche je Länge; ein Abruf kann nur ausgeblendete Ereignisse liefern.
+const MAX_REQUESTS_WITHOUT_PROGRESS: u8 = 3;
 
 /// Was die virtuelle Liste nach einer Änderung tun muss.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,8 +34,8 @@ pub struct Timeline {
     pub items: Vec<TimelineItem>,
     pub loading: bool,
     pub reached_start: bool,
-    /// Länge beim letzten Nachladen, verhindert Anfragen ohne Fortschritt.
-    requested_at: Option<usize>,
+    /// Länge und Anzahl der Anfragen ohne Fortschritt, verhindert Endlosschleifen.
+    requested_at: (usize, u8),
 }
 
 impl Timeline {
@@ -100,10 +102,14 @@ impl Timeline {
     /// Liefert `true`, wenn jetzt ältere Nachrichten angefragt werden sollen.
     pub fn request_older(&mut self) -> bool {
         let len = self.items.len();
-        if self.loading || self.reached_start || len == 0 || self.requested_at == Some(len) {
+        let (requested_len, attempts) = self.requested_at;
+        let attempts = if requested_len == len { attempts } else { 0 };
+        if self.loading || self.reached_start || attempts >= MAX_REQUESTS_WITHOUT_PROGRESS {
             return false;
         }
-        self.requested_at = Some(len);
+        self.requested_at = (len, attempts + 1);
+        // Bis die Antwort eintrifft, keine zweite Anfrage.
+        self.loading = true;
         true
     }
 }
@@ -203,14 +209,18 @@ mod tests {
     }
 
     #[test]
-    fn older_messages_are_requested_once_per_length() {
+    fn older_messages_are_not_requested_forever_without_progress() {
         let mut timeline = Timeline::default();
+        for _ in 0..MAX_REQUESTS_WITHOUT_PROGRESS {
+            assert!(timeline.request_older());
+            assert!(!timeline.request_older(), "läuft noch");
+            timeline.loading = false;
+        }
         assert!(!timeline.request_older());
         timeline.apply(ListDiff::PushBack {
             value: message("a", "a", 1),
         });
         assert!(timeline.request_older());
-        assert!(!timeline.request_older());
     }
 
     #[test]

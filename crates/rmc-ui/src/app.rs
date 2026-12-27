@@ -26,6 +26,8 @@ pub(crate) struct ReplyTarget {
 pub(crate) struct AppView {
     pub send: CommandSink,
     pub session: SessionState,
+    /// Bis zur ersten Antwort des Kerns wird nicht die Anmeldemaske gezeigt.
+    pub starting: bool,
     pub sync: SyncState,
     pub error: Option<SharedString>,
     pub rooms: Vec<RoomSummary>,
@@ -82,6 +84,7 @@ impl AppView {
         Self {
             send,
             session: SessionState::LoggedOut,
+            starting: true,
             sync: SyncState::Idle,
             error: None,
             rooms: Vec::new(),
@@ -100,6 +103,7 @@ impl AppView {
     pub fn handle_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::Session(session) => {
+                self.starting = false;
                 if session == SessionState::LoggedOut {
                     self.rooms.clear();
                     self.open.clear();
@@ -138,6 +142,9 @@ impl AppView {
                 }
             }
             CoreEvent::Error { message } => self.error = Some(message.into()),
+            // Neue Ereignisse des Kerns brechen den Build der Oberfläche nicht.
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
         cx.notify();
     }
@@ -166,17 +173,36 @@ impl AppView {
         if self.open.active() == Some(room_id.as_str()) {
             return;
         }
+        if self.rooms.iter().any(|r| r.id == room_id && r.is_invite) {
+            self.error = Some("Einladungen lassen sich noch nicht annehmen.".into());
+            cx.notify();
+            return;
+        }
         let (is_new, evicted) = self.open.open(&room_id);
         if let Some(room_id) = evicted {
             (self.send)(Command::CloseRoom { room_id });
         }
-        if is_new {
+        // Ein leer gebliebener Raum wird neu geöffnet, etwa nach einem Fehler.
+        let empty = self
+            .open
+            .active_timeline()
+            .is_some_and(|t| t.items.is_empty());
+        if !is_new && empty {
+            (self.send)(Command::CloseRoom {
+                room_id: room_id.clone(),
+            });
+        }
+        if is_new || empty {
             (self.send)(Command::OpenRoom { room_id });
         }
         self.reply_to = None;
         let count = self.open.active_timeline().map_or(0, |t| t.items.len());
         self.scroller
             .update(cx, |scroller, cx| scroller.reset(count, cx));
+        // Der Kern liefert beim Öffnen oft nur ein bis zwei Einträge.
+        if is_new || empty {
+            self.load_older(cx);
+        }
         cx.notify();
     }
 
@@ -286,6 +312,14 @@ impl Render for AppView {
                 .flex()
                 .child(self.render_sidebar(window, cx))
                 .child(self.render_room(window, cx))
+                .into_any_element(),
+            _ if self.starting => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child("Sitzung wird geladen…")
                 .into_any_element(),
             _ => self.render_login(window, cx).into_any_element(),
         };
