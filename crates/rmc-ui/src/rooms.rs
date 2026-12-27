@@ -32,7 +32,10 @@ impl AppView {
     ) -> impl IntoElement {
         let query = self.search.read(cx).value().to_lowercase();
         let visible: Vec<usize> = (0..self.rooms.len())
-            .filter(|&i| self.rooms[i].name.to_lowercase().contains(&query))
+            .filter(|&i| {
+                let room = &self.rooms[i];
+                room.name.to_lowercase().contains(&query) && self.in_selected_space(room)
+            })
             .collect();
         let status = match self.sync {
             SyncState::Running => "Verbunden",
@@ -88,7 +91,10 @@ impl AppView {
     }
 
     fn render_room_row(&self, room: &RoomSummary, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.open.active() == Some(room.id.as_str());
+        let active = match &self.invite {
+            Some(invite) => *invite == room.id,
+            None => self.open.active() == Some(room.id.as_str()),
+        };
         let preview = if room.is_invite {
             "Einladung".to_owned()
         } else {

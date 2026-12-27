@@ -9,10 +9,11 @@ use gpui_kit::component::{
     message_scroller::MessageScrollerState,
 };
 use gpui_kit::*;
-use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, SyncState};
+use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
+    attachments::Thumbnails,
     crypto::CryptoState,
     state::{ListOp, OpenRooms},
 };
@@ -34,6 +35,15 @@ pub(crate) struct AppView {
     pub sync: SyncState,
     pub error: Option<SharedString>,
     pub rooms: Vec<RoomSummary>,
+    pub spaces: Vec<Space>,
+    /// Space, nach dem die Raumliste gefiltert wird.
+    pub space: Option<String>,
+    /// Ausgewählte Einladung.
+    pub invite: Option<String>,
+    pub confirm_leave: bool,
+    pub thumbnails: Thumbnails,
+    /// Kurze Erfolgsmeldung, etwa nach dem Speichern.
+    pub notice: Option<SharedString>,
     pub open: OpenRooms,
     pub reply_to: Option<ReplyTarget>,
     /// `TimelineItem::key` der Nachricht, die gerade bearbeitet wird.
@@ -107,6 +117,12 @@ impl AppView {
             sync: SyncState::Idle,
             error: None,
             rooms: Vec::new(),
+            spaces: Vec::new(),
+            space: None,
+            invite: None,
+            confirm_leave: false,
+            thumbnails: Thumbnails::default(),
+            notice: None,
             open: OpenRooms::default(),
             reply_to: None,
             editing: None,
@@ -129,6 +145,11 @@ impl AppView {
                 self.starting = false;
                 if session == SessionState::LoggedOut {
                     self.rooms.clear();
+                    self.spaces.clear();
+                    self.space = None;
+                    self.invite = None;
+                    self.notice = None;
+                    self.thumbnails.clear(cx);
                     self.open.clear();
                     self.reply_to = None;
                     self.editing = None;
@@ -177,6 +198,18 @@ impl AppView {
             }
             CoreEvent::Verification(state) => self.crypto.verification = Some(state),
             CoreEvent::RecoveryKey { key } => self.crypto.recovery_key = Some(key.0),
+            CoreEvent::Spaces(spaces) => {
+                if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
+                    self.space = None;
+                }
+                self.spaces = spaces;
+            }
+            CoreEvent::Thumbnail { room_id, key, data } => {
+                self.thumbnails.fill(&room_id, &key, data);
+            }
+            CoreEvent::AttachmentSaved { path, .. } => {
+                self.notice = Some(format!("Gespeichert: {}", path.display()).into());
+            }
         }
         cx.notify();
     }
@@ -203,13 +236,17 @@ impl AppView {
 
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.active() == Some(room_id.as_str()) {
-            return;
-        }
-        if self.rooms.iter().any(|r| r.id == room_id && r.is_invite) {
-            self.error = Some("Einladungen lassen sich noch nicht annehmen.".into());
+            self.invite = None;
             cx.notify();
             return;
         }
+        self.confirm_leave = false;
+        if self.rooms.iter().any(|r| r.id == room_id && r.is_invite) {
+            self.invite = Some(room_id);
+            cx.notify();
+            return;
+        }
+        self.invite = None;
         let (is_new, evicted) = self.open.open(&room_id);
         if let Some(room_id) = evicted {
             (self.send)(Command::CloseRoom { room_id });
@@ -369,6 +406,31 @@ impl AppView {
             })
     }
 
+    fn notice_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let message = self.notice.clone()?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(cx.theme().accent)
+                .child(message)
+                .child(
+                    Button::new("dismiss-notice")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     fn error_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let message = self.error.clone()?;
         Some(
@@ -402,6 +464,7 @@ impl Render for AppView {
             SessionState::LoggedIn { .. } => div()
                 .size_full()
                 .flex()
+                .children(self.render_space_rail(cx))
                 .child(self.render_sidebar(window, cx))
                 .child(self.render_room(window, cx))
                 .into_any_element(),
@@ -423,6 +486,7 @@ impl Render for AppView {
             .text_color(cx.theme().foreground)
             .relative()
             .children(self.error_banner(cx))
+            .children(self.notice_banner(cx))
             .children(self.crypto_banner(cx))
             .child(div().flex_1().min_h_0().child(content))
             .children(self.crypto_dialog(cx))

@@ -149,6 +149,12 @@ impl OpenRooms {
         (is_new, evicted)
     }
 
+    /// Verwirft die Timeline eines Raums.
+    pub fn close(&mut self, room_id: &str) {
+        self.order.retain(|id| id != room_id);
+        self.timelines.remove(room_id);
+    }
+
     pub fn clear(&mut self) {
         self.timelines.clear();
         self.order.clear();
@@ -174,6 +180,7 @@ mod tests {
                 send_state: SendState::Sent,
                 reactions: Vec::new(),
                 reply_to: None,
+                attachment: None,
             }),
         }
     }

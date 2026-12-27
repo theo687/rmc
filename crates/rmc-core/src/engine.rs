@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
-use matrix_sdk::{Client, SessionChange};
+use matrix_sdk::ruma::RoomId;
+use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -15,7 +16,9 @@ use tokio::task::JoinSet;
 use crate::crypto::{self, Flow};
 use crate::store::{self, Account, Secrets};
 use crate::timeline::OpenRoom;
-use crate::{Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, rooms};
+use crate::{
+    Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
+};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -287,7 +290,9 @@ async fn activate(
             .await?,
     );
     tasks.spawn(supervise_sync(client.clone(), sync.clone(), events.clone()));
+    media::limit_cache(&client, events).await;
     tasks.spawn(rooms::watch(sync.room_list_service(), events.clone()));
+    tasks.spawn(spaces::watch(client.clone(), events.clone()));
     let verification = Flow::default();
     let (incoming_tx, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     crypto::listen(&client, incoming_tx);
@@ -390,6 +395,39 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 .toggle_reaction(&key, &reaction)
                 .await?;
         }
+        Command::AcceptInvite { room_id } => {
+            let room = known_room(&session.client, &room_id)?;
+            let events = events.clone();
+            session.tasks.spawn(async move {
+                if let Err(error) = room.join().await {
+                    report(&events, "Einladung nicht angenommen", error);
+                }
+            });
+        }
+        Command::LeaveRoom { room_id } => {
+            let room = known_room(&session.client, &room_id)?;
+            if let Some(open) = session.open_rooms.remove(&room_id) {
+                session
+                    .sync
+                    .room_list_service()
+                    .remove_room_subscriptions(&[open.room_id()]);
+            }
+            let events = events.clone();
+            session.tasks.spawn(async move {
+                if let Err(error) = room.leave().await {
+                    report(&events, "Raum nicht verlassen", error);
+                }
+            });
+        }
+        Command::FetchThumbnail { room_id, key } => {
+            open_room(session, &room_id)?.fetch_thumbnail(key, events.clone());
+        }
+        Command::SaveAttachment { room_id, key, path } => {
+            open_room(session, &room_id)?.save_attachment(key, path, events.clone());
+        }
+        Command::SendFile { room_id, path } => {
+            open_room(session, &room_id)?.send_file(path, events.clone());
+        }
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;
             session.tasks.spawn(crypto::drive(
@@ -418,6 +456,13 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
         }
     }
     Ok(())
+}
+
+fn known_room(client: &Client, room_id: &str) -> Result<Room> {
+    let id = RoomId::parse(room_id)?;
+    client
+        .get_room(&id)
+        .ok_or_else(|| anyhow!("Raum {room_id} ist unbekannt"))
 }
 
 fn open_room<'a>(session: &'a Active, room_id: &str) -> Result<&'a OpenRoom> {

@@ -8,9 +8,9 @@ use std::{
 };
 
 use rmc_core::{
-    Command, CoreEvent, Emoji, ListDiff, Message, Reaction, RecoveryState, ReplyPreview,
-    RoomSummary, Secret, SendState, SessionState, SyncState, TimelineItem, TimelineKind,
-    VerificationState,
+    Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Message, Reaction,
+    RecoveryState, ReplyPreview, RoomSummary, Secret, SendState, SessionState, Space, SyncState,
+    TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -76,6 +76,14 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
                 sender_name: "Anna".into(),
                 body: "Kurzes Update.".into(),
             }),
+            attachment: (index % 41 == 9).then(|| Attachment {
+                kind: AttachmentKind::File,
+                filename: "Bericht.pdf".into(),
+                mime: Some("application/pdf".into()),
+                size: Some(482_000),
+                width: None,
+                height: None,
+            }),
         }),
     }
 }
@@ -105,6 +113,8 @@ fn rooms() -> Vec<RoomSummary> {
 struct Demo {
     timelines: HashMap<String, Vec<TimelineItem>>,
     sent: usize,
+    joined: Vec<String>,
+    left: Vec<String>,
 }
 
 impl Demo {
@@ -155,6 +165,28 @@ fn toggle(reactions: &mut Vec<Reaction>, key: String) {
     }
 }
 
+/// Raumliste samt einer Einladung, abzüglich verlassener Räume.
+fn room_list(joined: &[String], left: &[String]) -> CoreEvent {
+    let mut values = rooms();
+    values.push(RoomSummary {
+        id: "!einladung:demo".into(),
+        name: "Lesekreis".into(),
+        avatar_url: None,
+        unread: 0,
+        mentions: 0,
+        last_message: None,
+        last_activity_ms: None,
+        is_direct: false,
+        is_encrypted: false,
+        is_invite: true,
+    });
+    for room in &mut values {
+        room.is_invite &= !joined.contains(&room.id);
+    }
+    values.retain(|room| !left.contains(&room.id));
+    CoreEvent::RoomList(vec![ListDiff::Reset { values }])
+}
+
 fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
     let login = || {
         vec![
@@ -162,7 +194,14 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 user_id: "@du:demo".into(),
             }),
             CoreEvent::Sync(SyncState::Running),
-            CoreEvent::RoomList(vec![ListDiff::Reset { values: rooms() }]),
+            room_list(&[], &[]),
+            CoreEvent::Spaces(vec![Space {
+                id: "!technik:demo".into(),
+                name: "Technik".into(),
+                avatar_url: None,
+                level: 0,
+                room_ids: vec!["!pi:demo".into(), "!ai:demo".into()],
+            }]),
             CoreEvent::Encryption {
                 device_verified: false,
                 recovery: RecoveryState::Incomplete,
@@ -210,6 +249,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                     send_state: SendState::Sent,
                     reactions: Vec::new(),
                     reply_to: None,
+                    attachment: None,
                 }),
             };
             if let Some(items) = demo.timelines.get_mut(&room_id) {
@@ -261,7 +301,26 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         } => demo.change(room_id, &key, |message| {
             toggle(&mut message.reactions, reaction);
         }),
-        Command::CloseRoom { .. } | Command::PaginateBack { .. } | Command::Shutdown => Vec::new(),
+        Command::AcceptInvite { room_id } => {
+            demo.joined.push(room_id);
+            vec![room_list(&demo.joined, &demo.left)]
+        }
+        Command::LeaveRoom { room_id } => {
+            demo.left.push(room_id);
+            vec![room_list(&demo.joined, &demo.left)]
+        }
+        Command::FetchThumbnail { room_id, key } => vec![CoreEvent::Thumbnail {
+            room_id,
+            key,
+            data: None,
+        }],
+        Command::SaveAttachment {
+            room_id, key, path, ..
+        } => vec![CoreEvent::AttachmentSaved { room_id, key, path }],
+        Command::SendFile { .. }
+        | Command::CloseRoom { .. }
+        | Command::PaginateBack { .. }
+        | Command::Shutdown => Vec::new(),
     }
 }
 

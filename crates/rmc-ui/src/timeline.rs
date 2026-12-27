@@ -8,7 +8,7 @@ use gpui_kit::component::{
     message_scroller::MessageScroller,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{Message, SendState, TimelineItem, TimelineKind};
+use rmc_core::{AttachmentKind, Message, SendState, TimelineItem, TimelineKind};
 
 use crate::{
     app::{AppView, ReplyTarget},
@@ -22,6 +22,14 @@ const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "�
 
 impl AppView {
     pub(crate) fn render_room(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(room) = self
+            .invite
+            .as_ref()
+            .and_then(|id| self.rooms.iter().find(|r| r.id == *id && r.is_invite))
+            .cloned()
+        {
+            return self.render_invite(&room, cx).into_any_element();
+        }
         let Some(room) = self
             .open
             .active()
@@ -37,6 +45,7 @@ impl AppView {
                 .into_any_element();
         };
         let name = room.name.clone();
+        let room_id = room.id.clone();
         let encrypted = room.is_encrypted;
         let loading = self.open.active_timeline().is_some_and(|t| t.loading);
         let view = cx.entity();
@@ -105,7 +114,26 @@ impl AppView {
                                 (true, false) => "Verschlüsselt",
                                 (false, false) => "Unverschlüsselt",
                             }),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .child(if self.confirm_leave {
+                        Button::new("leave-confirm")
+                            .danger()
+                            .small()
+                            .label("Wirklich verlassen")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.leave_room(room_id.clone(), window, cx);
+                            }))
+                    } else {
+                        Button::new("leave")
+                            .ghost()
+                            .small()
+                            .label("Verlassen")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_leave = true;
+                                cx.notify();
+                            }))
+                    }),
             )
             .child(div().flex_1().min_h_0().child(messages))
             .child(
@@ -125,12 +153,39 @@ impl AppView {
                         }
                     }))
                     .children(context_bar)
-                    .child(Textarea::new(&self.composer)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(
+                                Button::new("attach")
+                                    .ghost()
+                                    .label("Datei")
+                                    .tooltip("Datei oder Bild senden")
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                            )
+                            .child(div().flex_1().child(Textarea::new(&self.composer))),
+                    ),
             )
             .into_any_element()
     }
 
     fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let preview = self
+            .open
+            .active_timeline()
+            .and_then(|timeline| timeline.items.get(ix))
+            .filter(|item| {
+                matches!(&item.kind, TimelineKind::Message(message)
+                if message.attachment.as_ref().is_some_and(|a| {
+                    matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video)
+                }))
+            })
+            .map(|item| item.key.clone());
+        if let Some(key) = preview {
+            self.request_thumbnail(&key, cx);
+        }
         let Some(timeline) = self.open.active_timeline() else {
             return Empty.into_any_element();
         };
@@ -239,6 +294,14 @@ impl AppView {
                 )
         });
         let actions = self.message_actions(item, message, cx);
+        let attachment = message
+            .attachment
+            .as_ref()
+            .map(|attachment| self.render_attachment(&item.key, attachment, cx));
+        let show_body = message
+            .attachment
+            .as_ref()
+            .is_none_or(|attachment| attachment.filename != message.body);
 
         div()
             .id(key.clone())
@@ -263,7 +326,12 @@ impl AppView {
                     .children(header)
                     .children(quote)
                     // Reiner Text: fremde Inhalte lösen weder Markdown noch Nachladen aus.
-                    .child(SelectableText::new(key, message.body.clone()).in_paint_order())
+                    .children(
+                        show_body.then(|| {
+                            SelectableText::new(key, message.body.clone()).in_paint_order()
+                        }),
+                    )
+                    .children(attachment)
                     .children(
                         status.map(|(text, color)| div().text_xs().text_color(color).child(text)),
                     )

@@ -10,8 +10,8 @@ use matrix_sdk::ruma::events::room::message::MessageType;
 use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
 use matrix_sdk_ui::RoomListService;
 use matrix_sdk_ui::room_list_service::filters::{
-    new_filter_all, new_filter_deduplicate_versions, new_filter_non_left, new_filter_not,
-    new_filter_space,
+    new_filter_all, new_filter_any, new_filter_deduplicate_versions, new_filter_invite,
+    new_filter_non_left, new_filter_not, new_filter_space,
 };
 
 use crate::engine::{Events, emit, report};
@@ -29,7 +29,12 @@ pub(crate) async fn watch(service: Arc<RoomListService>, events: Events) {
     let (stream, controller) = list.entries_with_dynamic_adapters(MAX_ROOMS);
     controller.set_filter(Box::new(new_filter_all(vec![
         Box::new(new_filter_non_left()),
-        Box::new(new_filter_not(Box::new(new_filter_space()))),
+        // Spaces kommen über `CoreEvent::Spaces`; Einladungen in Spaces müssen
+        // trotzdem sichtbar sein.
+        Box::new(new_filter_any(vec![
+            Box::new(new_filter_invite()),
+            Box::new(new_filter_not(Box::new(new_filter_space()))),
+        ])),
         Box::new(new_filter_deduplicate_versions()),
     ])));
 

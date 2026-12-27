@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use rmc_core::{
-    Command, CoreConfig, CoreEvent, CoreHandle, RoomSummary, TimelineItem, TimelineKind,
+    Command, CoreConfig, CoreEvent, CoreHandle, RoomSummary, Space, TimelineItem, TimelineKind,
     VerificationState,
 };
 
@@ -24,6 +24,10 @@ Befehle:
   reply <nr> <text>               auf die Nachricht <nr> antworten
   edit <nr> <text>                eigene Nachricht ändern
   react <nr> <emoji>              Reaktion setzen oder zurücknehmen
+  accept-invite <nr> | leave <nr> Einladung annehmen, Raum verlassen
+  spaces                          Spaces anzeigen
+  thumb <nr> | save <nr> <pfad>   Vorschau laden, Anhang speichern
+  file <pfad>                     Datei senden
   close                           Raum schließen
   verify                          andere eigene Geräte um Verifizierung bitten
   accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
@@ -37,6 +41,7 @@ struct View {
     rooms: Vec<RoomSummary>,
     open: Option<String>,
     timeline: Vec<TimelineItem>,
+    spaces: Vec<Space>,
 }
 
 fn main() {
@@ -91,6 +96,36 @@ fn main() {
                         reaction: value.into(),
                     }
                 })
+            }),
+            "spaces" => {
+                for space in &view.spaces {
+                    println!(
+                        "{}{}  ({} Räume)",
+                        "  ".repeat(space.level.into()),
+                        space.name,
+                        space.room_ids.len()
+                    );
+                }
+                continue;
+            }
+            "accept-invite" => {
+                room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
+            }
+            "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
+            "thumb" => {
+                item_key(&view, rest).map(|(room_id, key)| Command::FetchThumbnail { room_id, key })
+            }
+            "save" => rest.split_once(' ').and_then(|(number, path)| {
+                let (room_id, key) = item_key(&view, number)?;
+                Some(Command::SaveAttachment {
+                    room_id,
+                    key,
+                    path: path.into(),
+                })
+            }),
+            "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
+                room_id,
+                path: rest.into(),
             }),
             "verify" => Some(Command::RequestVerification),
             "accept" => Some(Command::AcceptVerification),
@@ -165,6 +200,15 @@ fn open(core: &CoreHandle, view: &mut View, rest: &str) -> Option<Command> {
     Some(Command::OpenRoom { room_id })
 }
 
+fn room_id(view: &View, number: &str) -> Option<String> {
+    Some(view.rooms.get(number.parse::<usize>().ok()?)?.id.clone())
+}
+
+fn item_key(view: &View, number: &str) -> Option<(String, String)> {
+    let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+    Some((view.open.clone()?, item.key.clone()))
+}
+
 fn send(view: &View, body: &str, reply_to: Option<String>) -> Option<Command> {
     Some(Command::SendText {
         room_id: view.open.clone()?,
@@ -197,6 +241,15 @@ fn handle(view: &mut View, event: CoreEvent) {
             ..
         } => println!("* Blättern: lädt={loading} Anfang erreicht={reached_start}"),
         CoreEvent::Error { message } => println!("! {message}"),
+        CoreEvent::Spaces(spaces) => {
+            println!("* Spaces: {}", spaces.len());
+            view.spaces = spaces;
+        }
+        CoreEvent::Thumbnail { data, .. } => match data {
+            Some(data) => println!("* Vorschau: {} Bytes", data.len()),
+            None => println!("* Keine Vorschau"),
+        },
+        CoreEvent::AttachmentSaved { path, .. } => println!("* Gespeichert: {}", path.display()),
         CoreEvent::Encryption {
             device_verified,
             recovery,
@@ -218,7 +271,8 @@ fn handle(view: &mut View, event: CoreEvent) {
 fn print_rooms(rooms: &[RoomSummary]) {
     for (number, room) in rooms.iter().enumerate() {
         println!(
-            "{number:>3}  {}{}  [{} ungelesen]  {}",
+            "{number:>3}  {}{}{}  [{} ungelesen]  {}",
+            if room.is_invite { "(Einladung) " } else { "" },
             if room.is_encrypted { "🔒 " } else { "" },
             room.name,
             room.unread,
