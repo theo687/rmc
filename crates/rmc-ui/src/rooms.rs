@@ -1,373 +1,531 @@
 //! Raumliste.
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, button::Button, input::Input};
+use gpui_kit::component::{input::Input, scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use rmc_core::{RoomSummary, SyncState};
 
 use crate::{
     app::AppView,
     format,
-    theme::{HEADER_HEIGHT, TEXT_CAPTION, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE},
-    widgets::{Shape, avatar, group_label, unread_badge},
+    theme::{
+        Colors, Glyph, RADIUS, RADIUS_LARGE, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE,
+        TypeScale as _, colors,
+    },
+    widgets::{Shape, avatar, choice, corner_dot, edge_fade, glyph, icon_button, unread_badge},
 };
 
 /// Alle Zeilen sind gleich hoch, das verlangt `uniform_list`.
-const ROW_HEIGHT: Pixels = px(60.);
-/// Ab dieser Fensterbreite bekommt die Raumliste mehr Platz.
-const WIDE_WINDOW: Pixels = px(960.);
-/// Darunter schrumpft der Verifizierungshinweis zugunsten der Liste.
-const TALL_WINDOW: Pixels = px(620.);
+const ROW_HEIGHT: Pixels = px(64.);
+/// Darunter schrumpft die Raumliste auf die Avatare.
+const WIDE_WINDOW: Pixels = px(900.);
+pub(crate) const RAIL_WIDTH: Pixels = px(64.);
+const LIST_WIDTH: Pixels = px(340.);
+const SLIM_WIDTH: Pixels = px(76.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RoomFilter {
     All,
     Unread,
     Direct,
-    Rooms,
 }
 
 impl RoomFilter {
-    const ALL: [Self; 4] = [Self::All, Self::Unread, Self::Direct, Self::Rooms];
+    const ALL: [Self; 3] = [Self::All, Self::Unread, Self::Direct];
 
     fn label(self) -> &'static str {
         match self {
             Self::All => "Alle",
             Self::Unread => "Ungelesen",
             Self::Direct => "Direkt",
-            Self::Rooms => "Räume",
         }
     }
 
     fn matches(self, room: &RoomSummary) -> bool {
         match self {
             Self::All => true,
-            Self::Unread => room.unread > 0,
+            // Eine Einladung ist immer etwas Neues.
+            Self::Unread => room.unread > 0 || room.is_invite,
             Self::Direct => room.is_direct,
-            Self::Rooms => !room.is_direct,
         }
     }
 }
 
 impl AppView {
-    pub(crate) fn render_sidebar(
+    pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let roomy = window.viewport_size().width >= WIDE_WINDOW;
+        if roomy {
+            return self
+                .sidebar_content(true, false, window, cx)
+                .flex_none()
+                .w(LIST_WIDTH);
+        }
+        let slim = self
+            .sidebar_content(false, false, window, cx)
+            .flex_none()
+            .w(SLIM_WIDTH);
+        if !self.side_open {
+            return slim;
+        }
+        // Ausgeklappt liegt die Liste über der Unterhaltung, die ihren Platz behält.
+        let c = colors(cx);
+        let panel = self
+            .sidebar_content(true, true, window, cx)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(LIST_WIDTH)
+            .bg(c.chat)
+            .rounded_r(RADIUS_LARGE)
+            .shadow(c.pop())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.side_open = false;
+                cx.notify();
+            }));
+        div()
+            .flex_none()
+            .w(SLIM_WIDTH)
+            .h_full()
+            .relative()
+            .child(deferred(panel))
+    }
+
+    fn sidebar_content(
         &mut self,
+        wide: bool,
+        overlay: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
+        let c = colors(cx);
         let query = self.search.read(cx).value().trim().to_owned();
-        let needle = query.to_lowercase();
-        let named = |room: &RoomSummary| room.name.to_lowercase().contains(&needle);
-        let visible: Vec<usize> = (0..self.rooms.len())
+        // Die schmale Liste zeigt kein Suchfeld, also filtert es dort auch nicht.
+        let needle = if wide {
+            query.to_lowercase()
+        } else {
+            String::new()
+        };
+        let mut visible: Vec<usize> = (0..self.rooms.len())
             .filter(|&i| {
                 let room = &self.rooms[i];
-                !room.is_invite
-                    && self.filter.matches(room)
+                self.filter.matches(room)
                     && self.in_selected_space(room)
-                    && named(room)
+                    && room.name.to_lowercase().contains(&needle)
             })
             .collect();
-        // Einladungen stehen immer oben, unabhängig von Space und Filter.
-        let invites: Vec<_> = self
-            .rooms
-            .iter()
-            .filter(|room| room.is_invite && named(room))
-            .map(|room| self.render_room_row(room, cx))
-            .collect();
+        // Einladungen stehen oben, sonst bleibt die Reihenfolge des Kerns.
+        visible.sort_by_key(|&i| !self.rooms[i].is_invite);
+
+        let loading =
+            self.starting || (self.rooms.is_empty() && matches!(self.sync, SyncState::Idle));
+        let list = if loading {
+            ghost_rows(wide, &c).into_any_element()
+        } else if visible.is_empty() {
+            div()
+                .when(wide, |list| list.child(self.empty_text(&needle, &c)))
+                .into_any_element()
+        } else {
+            uniform_list(
+                if wide { "rooms" } else { "rooms-slim" },
+                visible.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|row| this.rooms.get(*visible.get(row)?))
+                        .map(|room| this.render_room_row(room, wide, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.rooms_scroll)
+            .size_full()
+            .pt_2()
+            .pb_3()
+            .into_any_element()
+        };
+
+        let head = if wide {
+            let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
+            self.sidebar_head(overlay, focused, !query.is_empty(), cx)
+                .children(self.offline_line(&c))
+                .children(self.crypto_hint(cx))
+        } else {
+            div().pt(px(10.)).pb(px(6.)).flex().justify_center().child(
+                icon_button(
+                    "open-rooms",
+                    Glyph::List,
+                    px(44.),
+                    "Raumliste und Suche öffnen",
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.side_open = true;
+                    this.focus_view(window, cx);
+                })),
+            )
+        };
+        div()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(head.flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(list)
+                    .child(edge_fade(c.chat, px(10.), true))
+                    .when(wide, |list| list.vertical_scrollbar(&self.rooms_scroll)),
+            )
+    }
+
+    /// Titel, Suchfeld und Filter.
+    fn sidebar_head(
+        &self,
+        overlay: bool,
+        focused: bool,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = colors(cx);
         let title = self
             .space
             .as_ref()
             .and_then(|id| self.spaces.iter().find(|space| space.id == *id))
             .map_or_else(|| "Alle Räume".to_owned(), |space| space.name.clone());
-        let width = if window.viewport_size().width >= WIDE_WINDOW {
-            px(312.)
-        } else {
-            px(264.)
-        };
-
-        let list = if visible.is_empty() {
-            self.empty_room_list(&needle, cx).into_any_element()
-        } else {
-            uniform_list(
-                "rooms",
-                visible.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .filter_map(|row| this.rooms.get(*visible.get(row)?))
-                        .map(|room| this.render_room_row(room, cx))
-                        .collect::<Vec<_>>()
-                }),
+        let close = overlay.then(|| {
+            div().flex_none().my(px(-8.)).mr(px(-8.)).child(
+                icon_button(
+                    "close-rooms",
+                    Glyph::Back,
+                    px(44.),
+                    "Raumliste schließen",
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.side_open = false;
+                    cx.notify();
+                })),
             )
-            .flex_1()
-            .min_h_0()
-            .into_any_element()
-        };
-
-        div()
-            .flex_none()
-            .w(width)
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(
-                div()
-                    .flex_none()
-                    .h(HEADER_HEIGHT)
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(TEXT_TITLE)
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    )
-                    .children(self.sync_status(cx)),
-            )
-            .child(
-                div().flex_none().px_3().child(
-                    Input::new(&self.search)
-                        .cleanable(true)
-                        .prefix(
-                            Icon::new(IconName::Search)
-                                .with_size(px(16.))
-                                .text_color(cx.theme().muted_foreground),
+        });
+        let filters = RoomFilter::ALL.map(|filter| {
+            choice(filter.label(), filter.label(), self.filter == filter, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.filter = filter;
+                    cx.notify();
+                },
+            ))
+        });
+        div().child(
+            div()
+                .px_4()
+                .pt(px(18.))
+                .pb_2()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(
+                    div()
+                        .min_h(px(28.))
+                        .pl_1()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .type_scale(TEXT_TITLE)
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
                         )
-                        .bg(cx.theme().background),
-                ),
-            )
-            .child(self.filter_chips(cx))
-            .when(!query.is_empty(), |sidebar| {
-                sidebar.child(self.search_messages_row(query, cx))
-            })
-            .when(!invites.is_empty(), |sidebar| {
-                sidebar
-                    .child(group_label("Einladungen", cx).px_4().pt_1().pb_1())
-                    .child(
-                        div()
-                            .id("invites")
-                            .flex_none()
-                            .max_h(ROW_HEIGHT * 3.)
-                            .overflow_y_scroll()
-                            .children(invites),
-                    )
-                    .child(group_label("Unterhaltungen", cx).px_4().pt_3().pb_1())
-            })
-            .child(list)
-            .children(self.crypto_card(window.viewport_size().height < TALL_WINDOW, cx))
+                        .children(close),
+                )
+                .child(
+                    search_field(&self.search, focused, &c).when(searching, |field| {
+                        field.child(
+                            div()
+                                .flex_none()
+                                .type_scale(TEXT_CAPTION)
+                                .text_color(c.muted)
+                                .child("Enter: Nachrichten"),
+                        )
+                    }),
+                )
+                .child(div().flex().gap_0p5().children(filters)),
+        )
     }
 
     /// Nur sichtbar, wenn die Verbindung nicht steht.
-    fn sync_status(&self, cx: &App) -> Option<Div> {
-        let (text, color) = match self.sync {
-            SyncState::Running => return None,
-            SyncState::Idle => ("Verbinde…", cx.theme().muted_foreground),
-            SyncState::Offline => ("Offline", cx.theme().warning),
-            SyncState::Error => ("Gestört", cx.theme().danger),
+    fn offline_line(&self, c: &Colors) -> Option<Div> {
+        let (title, text) = match self.sync {
+            SyncState::Running | SyncState::Idle => return None,
+            SyncState::Offline => (
+                "Offline.",
+                "Neue Nachrichten kommen, sobald der Server erreichbar ist.",
+            ),
+            SyncState::Error => (
+                "Synchronisation gestört.",
+                "Neue Nachrichten kommen, sobald sie wieder läuft.",
+            ),
+        };
+        let line = format!("{title} {text}");
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
         };
         Some(
             div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .text_size(TEXT_CAPTION)
-                .text_color(color)
-                .child(div().size_1p5().rounded_full().bg(color))
-                .child(text),
+                .mx_2()
+                .my_1()
+                .px_3()
+                .py(px(10.))
+                .rounded(RADIUS)
+                .bg(c.danger_soft)
+                .text_color(c.danger)
+                .type_scale(TEXT_SMALL)
+                .child(StyledText::new(line).with_highlights([(0..title.len(), bold)])),
         )
     }
 
-    fn filter_chips(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex_none()
-            .flex()
-            .gap_1()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .children(RoomFilter::ALL.map(|filter| {
-                let selected = self.filter == filter;
-                let theme = cx.theme();
-                let (hover, ink) = (theme.accent, theme.foreground);
-                div()
-                    .id(filter.label())
-                    .h(px(26.))
-                    .px(px(9.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .text_size(TEXT_CAPTION)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .map(|chip| {
-                        if selected {
-                            chip.bg(theme.primary.opacity(0.16))
-                                .text_color(theme.primary)
-                        } else {
-                            chip.text_color(theme.muted_foreground)
-                                .hover(move |chip| chip.bg(hover).text_color(ink))
-                        }
-                    })
-                    .child(filter.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter = filter;
-                        cx.notify();
-                    }))
-            }))
-    }
-
-    /// Bietet an, den Suchbegriff auch in Nachrichten zu suchen.
-    fn search_messages_row(&self, query: String, cx: &mut Context<Self>) -> Div {
-        div().flex_none().px_3().pb_2().child(
-            Button::new("search-messages")
-                .w_full()
-                .icon(IconName::MessageSquareText)
-                .label(format!("„{query}“ in Nachrichten suchen"))
-                .on_click(cx.listener(|this, _, window, cx| this.submit_search(window, cx))),
-        )
-    }
-
-    fn empty_room_list(&self, needle: &str, cx: &App) -> Div {
+    fn empty_text(&self, needle: &str, c: &Colors) -> Div {
         let text = if !needle.is_empty() {
-            "Kein Raum mit diesem Namen."
+            "Kein Raum heißt so. Mit Enter durchsuchst du die Nachrichten."
         } else {
-            match self.filter {
-                RoomFilter::Unread => "Du hast alles gelesen.",
-                RoomFilter::Direct => "Hier gibt es keine Direktnachrichten.",
-                RoomFilter::All | RoomFilter::Rooms => "Hier gibt es keine Räume.",
+            match (self.filter, self.space.is_some()) {
+                (RoomFilter::Unread, _) => "Alles gelesen.",
+                (RoomFilter::Direct, true) => "Keine Direktnachrichten in diesem Space.",
+                (RoomFilter::Direct, false) => "Noch keine Direktnachrichten.",
+                (RoomFilter::All, true) => "Keine Räume in diesem Space.",
+                (RoomFilter::All, false) => "Du bist noch in keinem Raum.",
             }
         };
         div()
-            .flex_1()
-            .min_h_0()
-            .px_4()
-            .pt_6()
-            .text_center()
-            .text_size(TEXT_SMALL)
-            .text_color(cx.theme().muted_foreground)
+            .mx_3()
+            .my_5()
+            .type_scale(TEXT_SMALL)
+            .text_color(c.muted)
             .child(text)
     }
 
-    fn render_room_row(&self, room: &RoomSummary, cx: &mut Context<Self>) -> Div {
-        let active = match &self.invite {
-            Some(invite) => *invite == room.id,
-            None => self.open.active() == Some(room.id.as_str()),
-        };
-        let preview = if room.is_invite {
-            "Du wurdest eingeladen".to_owned()
-        } else {
-            room.last_message
-                .as_deref()
-                .map(format::first_line)
-                .unwrap_or_default()
-        };
-        let when = room.last_activity_ms.map(format::recent);
-        let id = room.id.clone();
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.accent);
+    fn render_room_row(&self, room: &RoomSummary, wide: bool, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        let active = !self.show_settings
+            && self.message_search.is_none()
+            && match &self.invite {
+                Some(invite) => *invite == room.id,
+                None => self.open.active() == Some(room.id.as_str()),
+            };
         let unread = room.unread > 0;
+        let news = unread || room.is_invite;
+        let id = room.id.clone();
+        let face = avatar(
+            &room.id,
+            &room.name,
+            px(44.),
+            Shape::of_room(room.is_direct),
+            cx,
+        )
+        .relative()
+        .when(!wide && news, |face| face.child(corner_dot(cx)));
 
-        // Der Abstand gehört zur Zeile, damit die Klickflächen aneinandergrenzen.
-        div().w_full().h(ROW_HEIGHT).px_2().py(px(1.)).child(
+        let row = div()
+            .id(SharedString::from(room.id.clone()))
+            .size_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded(RADIUS)
+            .cursor_pointer()
+            .map(|row| {
+                if active {
+                    row.bg(c.active)
+                } else {
+                    row.hover(move |row| row.bg(c.hover))
+                }
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_room(id.clone(), window, cx);
+            }))
+            .child(face);
+        let row = if wide {
+            row.child(room_text(room, news, &c, cx))
+        } else {
+            let name = SharedString::from(room.name.clone());
+            row.justify_center()
+                .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+        };
+        div().w_full().h(ROW_HEIGHT).px_2().child(row)
+    }
+}
+
+/// Name, Zeit, Vorschau und Zähler einer Raumzeile.
+fn room_text(room: &RoomSummary, news: bool, c: &Colors, cx: &App) -> Div {
+    let unread = room.unread > 0;
+    let preview = if room.is_invite {
+        "Du bist eingeladen".to_owned()
+    } else {
+        room.last_message
+            .as_deref()
+            .map(format::first_line)
+            .unwrap_or_default()
+    };
+    let when = room.last_activity_ms.map(format::recent);
+    let mention = (unread && room.mentions > 0).then(|| {
+        div()
+            .id("mention")
+            .aria_label("Du wurdest erwähnt")
+            .flex_none()
+            .text_size(TEXT_BODY.0)
+            .line_height(px(18.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(c.signal)
+            .child("@")
+    });
+    let invite = room.is_invite.then(|| {
+        div()
+            .flex_none()
+            .size(px(10.))
+            .mr(px(5.))
+            .rounded_full()
+            .bg(c.signal)
+    });
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .child(
             div()
-                .id(SharedString::from(room.id.clone()))
-                .size_full()
                 .flex()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .map(|row| {
-                    if active {
-                        row.bg(theme.primary.opacity(0.14))
-                    } else {
-                        row.hover(move |row| row.bg(hover))
-                    }
-                })
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.open_room(id.clone(), window, cx)),
-                )
-                .child(avatar(
-                    &room.id,
-                    &room.name,
-                    px(40.),
-                    Shape::of_room(room.is_direct),
-                    cx,
-                ))
+                .items_baseline()
+                .gap_2()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(TEXT_LABEL)
-                                        .line_height(px(20.))
-                                        .font_weight(if unread {
-                                            FontWeight::BOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .child(room.name.clone()),
-                                )
-                                .children(when.map(|when| {
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(11.))
-                                        .text_color(if room.mentions > 0 {
-                                            theme.primary
-                                        } else {
-                                            muted
-                                        })
-                                        .child(when)
-                                })),
-                        )
-                        // Ohne Vorschau steht der Name mittig.
-                        .when(unread || !preview.is_empty(), |text| {
-                            text.child(
-                                div()
-                                    .h(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(TEXT_SMALL)
-                                            .line_height(px(20.))
-                                            .text_color(if room.is_invite {
-                                                theme.primary
-                                            } else {
-                                                muted
-                                            })
-                                            .child(preview),
-                                    )
-                                    .children(unread_badge(room.unread, room.mentions, cx)),
-                            )
-                        }),
-                ),
+                        .truncate()
+                        .font_weight(if news {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .child(room.name.clone()),
+                )
+                .children(when.map(|when| {
+                    div()
+                        .flex_none()
+                        .type_scale(TEXT_CAPTION)
+                        .map(|time| {
+                            if unread {
+                                time.text_color(c.signal).font_weight(FontWeight::SEMIBOLD)
+                            } else {
+                                time.text_color(c.muted)
+                            }
+                        })
+                        .child(when)
+                })),
         )
-    }
+        .child(
+            div()
+                .min_h(px(20.))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TEXT_SMALL.0)
+                        .line_height(px(20.))
+                        .text_color(c.muted)
+                        .child(preview),
+                )
+                .children(mention)
+                .children(unread_badge(room.unread, cx))
+                .children(invite),
+        )
+}
+
+/// Suchfeld in Pillenform; weitere Kinder stehen rechts vom Text.
+pub(crate) fn search_field(
+    input: &Entity<gpui_kit::component::input::InputState>,
+    focused: bool,
+    c: &Colors,
+) -> Div {
+    div()
+        .h(px(40.))
+        .px(px(14.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(20.))
+        .bg(c.incoming)
+        .when(focused, |field| field.shadow(c.focus_ring()))
+        .child(glyph(Glyph::SearchField, px(16.)).text_color(c.muted))
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(input)
+                    .appearance(false)
+                    .cleanable(true)
+                    .p_0()
+                    .text_size(TEXT_BODY.0),
+            ),
+        )
+}
+
+/// Platzhalter, solange die Raumliste noch lädt. Bewusst ohne Animation.
+fn ghost_rows(wide: bool, c: &Colors) -> Div {
+    const WIDTHS: [(f32, f32); 7] = [
+        (0.46, 0.82),
+        (0.58, 0.70),
+        (0.38, 0.88),
+        (0.52, 0.64),
+        (0.30, 0.76),
+        (0.48, 0.84),
+        (0.60, 0.58),
+    ];
+    let bar = |width: f32| {
+        div()
+            .w(relative(width))
+            .h(px(10.))
+            .rounded(px(5.))
+            .bg(c.active)
+    };
+    div()
+        .size_full()
+        .overflow_hidden()
+        .pt_2()
+        .children(WIDTHS.map(|(first, second)| {
+            div()
+                .h(ROW_HEIGHT)
+                .px_4()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(44.))
+                        .rounded(px(13.))
+                        .bg(c.active),
+                )
+                .when(wide, |row| {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(9.))
+                            .child(bar(first))
+                            .child(bar(second)),
+                    )
+                })
+        }))
 }
 
 #[cfg(test)]
@@ -390,6 +548,13 @@ mod tests {
             is_invite: false,
         };
         let accepted = RoomFilter::ALL.map(|filter| filter.matches(&direct));
-        assert_eq!(accepted, [true, false, true, false]);
+        assert_eq!(accepted, [true, false, true]);
+        let invite = RoomSummary {
+            is_invite: true,
+            is_direct: false,
+            ..direct
+        };
+        let accepted = RoomFilter::ALL.map(|filter| filter.matches(&invite));
+        assert_eq!(accepted, [true, true, false]);
     }
 }

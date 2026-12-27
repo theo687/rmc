@@ -7151,6 +7151,7 @@ name = "rmc-desktop"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "embed-resource",
  "rmc-core",
  "rmc-ui",
 ]
@@ -7161,6 +7162,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "image",
  "notify-rust",
  "rmc-core",
  "tokio",

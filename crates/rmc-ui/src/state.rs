@@ -99,6 +99,17 @@ impl Timeline {
             && current.timestamp_ms.saturating_sub(previous.timestamp_ms) < GROUP_WINDOW_MS
     }
 
+    /// Schlüssel der Nachricht, die gerade unten dazukam. Beim ersten Laden
+    /// und bei ganzen Stapeln gibt es keine.
+    pub fn pushed_message(&self, before: usize, ops: &[ListOp]) -> Option<&str> {
+        let pushed = matches!(ops, [ListOp::Splice { start, removed: 0, added: 1 }]
+            if *start == before && before > 0);
+        self.items
+            .last()
+            .filter(|item| pushed && matches!(item.kind, TimelineKind::Message(_)))
+            .map(|item| item.key.as_str())
+    }
+
     /// Liefert `true`, wenn jetzt ältere Nachrichten angefragt werden sollen.
     pub fn request_older(&mut self) -> bool {
         let len = self.items.len();
@@ -208,6 +219,25 @@ mod tests {
         );
         assert!(timeline.is_continuation(1));
         assert!(!timeline.is_continuation(0));
+    }
+
+    #[test]
+    fn only_single_new_messages_are_fresh() {
+        let mut timeline = Timeline::default();
+        let mut push = |key: &str| {
+            let before = timeline.items.len();
+            let ops = timeline.apply(ListDiff::PushBack {
+                value: message(key, "a", 1),
+            });
+            timeline.pushed_message(before, &ops).map(str::to_owned)
+        };
+        assert_eq!(push("a"), None, "erstes Laden");
+        assert_eq!(push("b").as_deref(), Some("b"));
+        let before = timeline.items.len();
+        let ops = timeline.apply(ListDiff::PushFront {
+            value: message("alt", "a", 0),
+        });
+        assert_eq!(timeline.pushed_message(before, &ops), None);
     }
 
     #[test]

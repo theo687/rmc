@@ -12,3 +12,6 @@ publish.workspace = true
 rmc-ui.workspace = true
 rmc-core.workspace = true
 dirs.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

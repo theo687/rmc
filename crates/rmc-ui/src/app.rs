@@ -1,28 +1,37 @@
 //! Wurzelansicht: verbindet Kernereignisse mit dem Oberflächenzustand.
 
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
     input::{InputEvent, InputState, TextareaState},
     message_scroller::MessageScrollerState,
 };
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::*;
 use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     attachments::Thumbnails,
+    background::Backdrop,
     crypto::CryptoState,
     rooms::RoomFilter,
     search::MessageSearch,
     settings::Settings,
     state::{ListOp, OpenRooms},
-    theme::{self, TEXT_BODY, TEXT_SMALL},
-    widgets::{emblem, icon_button},
+    theme::{self, FONT, Glyph, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
+    timeline::ENTRY_DURATION,
+    widgets::{glyph, icon_button, overlay},
 };
 
+/// Programmsymbol fürs Fenster; unter Windows steckt es in der .exe.
+const WINDOW_ICON: &[u8] = include_bytes!("../assets/app-icon.png");
+/// Kennung für Fensterverwaltung und Startmenü.
+const APP_ID: &str = "rust-matrix-client";
 /// So lange bleibt eine Erfolgsmeldung stehen.
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -30,9 +39,19 @@ const NOTICE_DURATION: Duration = Duration::from_secs(6);
 pub type CommandSink = Rc<dyn Fn(Command)>;
 
 /// Antwortziel der nächsten Nachricht.
+#[derive(Clone)]
 pub(crate) struct ReplyTarget {
     pub key: String,
     pub sender_name: String,
+    pub body: String,
+    pub is_own: bool,
+}
+
+/// Nachricht, die gerade bearbeitet wird.
+pub(crate) struct Editing {
+    /// `TimelineItem::key` der Nachricht.
+    pub key: String,
+    /// Text vor der Änderung.
     pub body: String,
 }
 
@@ -50,6 +69,8 @@ pub(crate) struct AppView {
     pub filter: RoomFilter,
     /// Ausgewählte Einladung.
     pub invite: Option<String>,
+    /// Einladung, deren Beitritt läuft.
+    pub joining: Option<String>,
     pub confirm_leave: bool,
     pub confirm_logout: bool,
     pub thumbnails: Thumbnails,
@@ -57,8 +78,7 @@ pub(crate) struct AppView {
     pub notice: Option<SharedString>,
     pub open: OpenRooms,
     pub reply_to: Option<ReplyTarget>,
-    /// `TimelineItem::key` der Nachricht, die gerade bearbeitet wird.
-    pub editing: Option<String>,
+    pub editing: Option<Editing>,
     /// Nachricht, für die die Reaktionsauswahl offen ist.
     pub picking: Option<String>,
     pub crypto: CryptoState,
@@ -73,21 +93,36 @@ pub(crate) struct AppView {
     pub composer: Entity<TextareaState>,
     /// Ob die Senden-Schaltfläche gerade nichts zu senden hätte.
     composer_empty: bool,
-    /// Hält den Fokus, solange ein Dialog offen ist, damit Esc dort ankommt.
-    pub dialog_focus: FocusHandle,
+    /// Verschlüsselung, zu der der Platzhalter im Eingabefeld gerade passt.
+    pub composer_encrypted: Option<bool>,
+    /// Hält den Fokus, wenn kein Feld ihn hat, damit Esc ankommt.
+    pub view_focus: FocusHandle,
+    pub rooms_scroll: UniformListScrollHandle,
     pub scroller: Entity<MessageScrollerState>,
     pub settings: Settings,
+    /// Hell oder dunkel laut Betriebssystem.
+    pub system_appearance: WindowAppearance,
+    pub backdrop: Backdrop,
     /// `None` im Demo-Betrieb: dann wird nichts gespeichert.
     pub settings_path: Option<PathBuf>,
     pub show_settings: bool,
+    /// In schmalen Fenstern ausgeklappte Raumliste.
+    pub side_open: bool,
+    /// Menü in der Kopfzeile des Raums.
+    pub room_menu: bool,
+    /// Anmelden wurde mit leeren Feldern versucht.
+    pub login_incomplete: bool,
     pub message_search: Option<MessageSearch>,
     pub window_active: bool,
+    /// Gerade eingetroffene Nachricht, die noch eingeblendet wird.
+    fresh: Option<(String, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
     fn new(
         send: CommandSink,
+        settings: Settings,
         settings_path: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -106,13 +141,9 @@ impl AppView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)
                 .submit_on_enter(true)
-                .placeholder("Nachricht schreiben")
+                .placeholder("Nachricht")
         });
-        let recovery_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Wiederherstellungsschlüssel oder Passphrase")
-                .masked(true)
-        });
+        let recovery_input = cx.new(|cx| InputState::new(window, cx).masked(true));
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
 
@@ -150,12 +181,15 @@ impl AppView {
                 InputEvent::PressEnter { .. } => this.submit_search(window, cx),
                 _ => {}
             }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.system_appearance_changed(window.appearance(), cx);
+            }),
             cx.observe_window_activation(window, |this, window, _| {
                 this.window_active = window.is_window_active();
             }),
         ];
 
-        Self {
+        let mut view = Self {
             send,
             session: SessionState::LoggedOut,
             starting: true,
@@ -166,6 +200,7 @@ impl AppView {
             space: None,
             filter: RoomFilter::All,
             invite: None,
+            joining: None,
             confirm_leave: false,
             confirm_logout: false,
             thumbnails: Thumbnails::default(),
@@ -183,18 +218,25 @@ impl AppView {
             message_query,
             composer,
             composer_empty: true,
-            dialog_focus: cx.focus_handle(),
+            composer_encrypted: None,
+            view_focus: cx.focus_handle(),
+            rooms_scroll: UniformListScrollHandle::new(),
             scroller,
-            settings: settings_path
-                .as_deref()
-                .map(Settings::load)
-                .unwrap_or_default(),
+            settings,
+            system_appearance: window.appearance(),
+            backdrop: Backdrop::default(),
             settings_path,
             show_settings: false,
+            side_open: false,
+            room_menu: false,
+            login_incomplete: false,
             message_search: None,
             window_active: window.is_window_active(),
+            fresh: None,
             _subscriptions: subscriptions,
-        }
+        };
+        view.reload_backdrop(cx);
+        view
     }
 
     pub fn handle_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
@@ -207,6 +249,10 @@ impl AppView {
                     self.space = None;
                     self.filter = RoomFilter::All;
                     self.invite = None;
+                    self.joining = None;
+                    self.side_open = false;
+                    self.room_menu = false;
+                    self.fresh = None;
                     self.confirm_leave = false;
                     self.confirm_logout = false;
                     self.show_settings = false;
@@ -232,11 +278,15 @@ impl AppView {
             CoreEvent::Timeline { room_id, diffs } => {
                 let active = self.open.active() == Some(room_id.as_str());
                 if let Some(timeline) = self.open.timelines.get_mut(&room_id) {
+                    let before = timeline.items.len();
                     let ops: Vec<ListOp> = diffs
                         .into_iter()
                         .flat_map(|diff| timeline.apply(diff))
                         .collect();
                     if active {
+                        if let Some(key) = timeline.pushed_message(before, &ops) {
+                            self.fresh = Some((key.to_owned(), Instant::now()));
+                        }
                         self.apply_list_ops(ops, cx);
                     }
                 }
@@ -251,7 +301,11 @@ impl AppView {
                     timeline.reached_start = reached_start;
                 }
             }
-            CoreEvent::Error { message } => self.error = Some(message.into()),
+            CoreEvent::Error { message } => {
+                self.error = Some(message.into());
+                // Sonst bliebe „Beitritt läuft…“ nach einem Fehler stehen.
+                self.joining = None;
+            }
             CoreEvent::Encryption {
                 device_verified,
                 recovery,
@@ -305,6 +359,9 @@ impl AppView {
 
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.message_search = None;
+        self.show_settings = false;
+        self.side_open = false;
+        self.room_menu = false;
         if self.open.active() == Some(room_id.as_str()) {
             self.invite = None;
             cx.notify();
@@ -364,27 +421,61 @@ impl AppView {
         cx.notify();
     }
 
-    /// Gibt den Fokus an den Dialog, damit Esc ihn schließt.
-    pub fn focus_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog_focus.focus(window, cx);
+    pub fn is_fresh(&self, key: &str) -> bool {
+        self.fresh
+            .as_ref()
+            .is_some_and(|(fresh, since)| fresh == key && since.elapsed() < ENTRY_DURATION)
+    }
+
+    /// Nimmt den Fokus aus den Eingabefeldern, damit Esc die Ansicht erreicht.
+    pub fn focus_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_focus.focus(window, cx);
         cx.notify();
     }
 
-    /// Schließt alles, was Esc oder ein Klick daneben schließen darf.
-    /// Verifizierung und Wiederherstellungsschlüssel brauchen eine Antwort.
+    /// Schließt den obersten Dialog, der ohne Antwort geschlossen werden darf.
     pub fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.crypto.entering_key {
+            // Darunter liegt gegebenenfalls noch die Erklärung.
             self.crypto.entering_key = false;
             self.recovery_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
-            // Die Einstellungen darunter bleiben offen.
-            self.focus_dialog(window, cx);
-            return;
+        } else {
+            self.crypto.prompt = None;
+            self.confirm_leave = false;
+            self.confirm_logout = false;
         }
-        self.show_settings = false;
-        self.confirm_leave = false;
-        self.confirm_logout = false;
-        cx.notify();
+        self.focus_view(window, cx);
+    }
+
+    pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message_search = None;
+        self.focus_view(window, cx);
+    }
+
+    /// Esc schließt immer nur das Oberste.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.crypto.entering_key
+            || self.crypto.prompt.is_some()
+            || self.confirm_leave
+            || self.confirm_logout;
+        if self.crypto.verification.is_some() || self.crypto.recovery_key.is_some() {
+            // Verifizierung und Wiederherstellungsschlüssel brauchen eine Antwort.
+        } else if dialog {
+            self.dismiss_dialog(window, cx);
+        } else if self.room_menu || self.picking.is_some() || self.side_open {
+            self.room_menu = false;
+            self.picking = None;
+            self.side_open = false;
+            cx.notify();
+        } else if self.show_settings {
+            self.show_settings = false;
+            cx.notify();
+        } else if self.message_search.is_some() {
+            self.close_search(window, cx);
+        } else {
+            self.cancel_context(window, cx);
+        }
     }
 
     pub fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -409,7 +500,8 @@ impl AppView {
         if body.is_empty() {
             return;
         }
-        if let Some(key) = self.editing.clone() {
+        if let Some(editing) = &self.editing {
+            let key = editing.key.clone();
             (self.send)(Command::EditText { room_id, key, body });
             self.cancel_edit(window, cx);
             return;
@@ -446,7 +538,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.reply_to = None;
-        self.editing = Some(key);
+        self.editing = Some(Editing {
+            key,
+            body: body.clone(),
+        });
         self.composer
             .update(cx, |composer, cx| composer.set_value(body, window, cx));
         self.focus_composer(window, cx);
@@ -456,6 +551,14 @@ impl AppView {
         if self.editing.take().is_some() {
             self.composer
                 .update(cx, |composer, cx| composer.set_value("", window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Bricht Bearbeiten oder Antworten ab.
+    pub fn cancel_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_edit(window, cx);
+        if self.reply_to.take().is_some() {
             cx.notify();
         }
     }
@@ -485,8 +588,10 @@ impl AppView {
         let password = self.password.read(cx).value().to_string();
         if homeserver.is_empty() || username.is_empty() || password.is_empty() {
             self.error = Some("Bitte fülle alle drei Felder aus.".into());
+            self.login_incomplete = true;
         } else {
             self.error = None;
+            self.login_incomplete = false;
             (self.send)(Command::Login {
                 homeserver,
                 username,
@@ -506,73 +611,72 @@ impl AppView {
         if error.is_none() && self.notice.is_none() {
             return None;
         }
-        let theme = cx.theme();
-        let (popover, border, danger, primary) =
-            (theme.popover, theme.border, theme.danger, theme.primary);
-        let toast = |icon: IconName, color: Hsla, message: SharedString, close: Stateful<Div>| {
+        let c = colors(cx);
+        let error = error.map(|message| {
             div()
-                .w(px(380.))
+                .w(px(420.))
+                .max_w_full()
                 .flex()
                 .items_start()
-                .gap_3()
+                .gap_2()
                 .pl_4()
-                .pr_2()
-                .py_2()
-                .rounded_lg()
+                .pr_1()
+                .py_1()
+                .rounded(RADIUS)
                 .border_1()
-                .border_color(border)
-                .bg(popover)
-                .shadow_lg()
+                .border_color(c.line)
+                .bg(c.panel)
+                .shadow(c.pop())
                 .occlude()
-                .text_size(TEXT_SMALL)
-                .line_height(px(20.))
+                .type_scale(TEXT_SMALL)
                 .child(
-                    Icon::new(icon)
-                        .with_size(px(18.))
-                        .text_color(color)
-                        .mt(px(5.)),
+                    glyph(Glyph::Warn, px(18.))
+                        .flex_none()
+                        .text_color(c.danger)
+                        .mt(px(9.)),
                 )
                 .child(
                     div()
-                        .id("message")
+                        .id("error")
                         .flex_1()
                         .min_w_0()
-                        .my_1()
+                        .my(px(9.))
                         .max_h(px(160.))
                         .overflow_y_scroll()
                         .child(message),
                 )
-                .child(close)
-        };
-        let error = error.map(|message| {
-            let close = div().id("error").child(
-                icon_button("dismiss-error", IconName::Close, "Ausblenden")
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-            );
-            toast(IconName::CircleAlert, danger, message, close)
+                .child(
+                    icon_button("dismiss-error", Glyph::Close, px(36.), "Ausblenden", cx).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
         });
         let notice = self.notice.clone().map(|message| {
-            let close = div().id("notice").child(
-                icon_button("dismiss-notice", IconName::Close, "Ausblenden")
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notice = None;
-                        cx.notify();
-                    })),
-            );
-            toast(IconName::CircleCheck, primary, message, close)
+            div()
+                .max_w_full()
+                .px_5()
+                .py(px(10.))
+                .rounded(px(20.))
+                .bg(c.primary)
+                .text_color(c.on_primary)
+                .type_scale(TEXT_SMALL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .shadow(c.pop())
+                .child(message)
         });
         Some(
             div()
                 .absolute()
-                .top(px(72.))
-                .right_4()
+                .bottom(px(84.))
+                .left_0()
+                .right_0()
+                .px_5()
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap_2()
                 .children(error)
                 .children(notice),
@@ -580,50 +684,43 @@ impl AppView {
     }
 
     /// Der oberste Dialog; Rückfragen des Servers gehen vor.
-    fn dialog(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (dialog, dismissible) = if let Some(dialog) = self.crypto_dialog(cx) {
-            (dialog, false)
-        } else {
-            let dialog = self
-                .recovery_dialog(cx)
-                .or_else(|| self.leave_dialog(cx))
-                .or_else(|| self.settings_dialog(cx))?;
-            (dialog, true)
-        };
+    fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if let Some(dialog) = self.crypto_dialog(cx) {
+            return Some(overlay(dialog, cx));
+        }
+        let dialog = self
+            .recovery_dialog(window, cx)
+            .or_else(|| self.prompt_dialog(cx))
+            .or_else(|| self.logout_dialog(cx))
+            .or_else(|| self.leave_dialog(cx))?;
         Some(
-            crate::widgets::overlay(dialog.id("dialog-card").occlude(), cx)
-                .id("dialog")
-                .track_focus(&self.dialog_focus)
-                .when(dismissible, |overlay| {
-                    overlay
-                        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" {
-                                this.dismiss_dialog(window, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.dismiss_dialog(window, cx);
-                        }))
-                }),
+            overlay(dialog.id("dialog-card").occlude(), cx)
+                .on_click(cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx))),
         )
     }
 
-    fn render_starting(&self, cx: &App) -> Div {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .bg(cx.theme().sidebar)
-            .child(emblem(IconName::MessagesSquare, px(64.), cx))
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Sitzung wird geladen…"),
-            )
+    /// Hauptbereich rechts der Raumliste.
+    fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.starting {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(colors(cx).muted)
+                .child("Sitzung wird geladen…");
+        }
+        if self.show_settings {
+            return self.render_settings(cx);
+        }
+        match self.message_search.take() {
+            Some(search) => {
+                let view = self.render_search(&search, window, cx);
+                self.message_search = Some(search);
+                view
+            }
+            None => self.render_room(window, cx),
+        }
     }
 
     pub fn can_send(&self) -> bool {
@@ -633,34 +730,48 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.session {
-            SessionState::LoggedIn { user_id } => {
-                let user_id = user_id.clone();
-                div()
-                    .size_full()
-                    .flex()
-                    .child(self.render_space_rail(&user_id, cx))
-                    .child(self.render_sidebar(window, cx))
-                    .child(match &self.message_search {
-                        Some(search) => self.render_search(search, cx).into_any_element(),
-                        None => self.render_room(window, cx).into_any_element(),
-                    })
-                    .into_any_element()
-            }
-            _ if self.starting => self.render_starting(cx).into_any_element(),
-            _ => self.render_login(window, cx).into_any_element(),
+        let signed_in = matches!(self.session, SessionState::LoggedIn { .. });
+        let content = if signed_in || self.starting {
+            let main = self.render_main(window, cx);
+            let sidebar = self.render_sidebar(window, cx);
+            div()
+                .size_full()
+                .flex()
+                .child(self.render_space_rail(cx))
+                .child(sidebar)
+                .child(div().flex_1().min_w_0().h_full().child(main))
+                .into_any_element()
+        } else {
+            self.render_login(window, cx).into_any_element()
         };
+        let c = colors(cx);
         div()
             .size_full()
             .relative()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .text_size(TEXT_BODY)
-            .line_height(px(22.))
+            .bg(c.chat)
+            .text_color(c.text)
+            .font_family(FONT)
+            .type_scale(TEXT_BODY)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.escape(window, cx);
+                }
+            }))
+            // Ohne Fläche: Klicks sollen den Fokus nicht hierher ziehen.
+            .child(div().absolute().size_0().track_focus(&self.view_focus))
             .child(content)
-            .children(self.dialog(cx))
+            .children(self.dialog(window, cx))
             .children(self.toasts(cx))
     }
+}
+
+/// Fenstersymbol; nur X11 nutzt es.
+fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let icon = image::load_from_memory(WINDOW_ICON).ok()?;
+    Some(Arc::new(icon.into_rgba8()))
 }
 
 /// Startet die Desktop-Oberfläche und blockiert bis zum Beenden.
@@ -677,7 +788,8 @@ pub fn run(
                 .as_deref()
                 .map(Settings::load)
                 .unwrap_or_default();
-            theme::install(settings.theme(), cx);
+            theme::install_fonts(cx);
+            theme::apply(settings.theme, settings.is_dark(cx.window_appearance()), cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -698,11 +810,15 @@ pub fn run(
                     title: Some("Matrix".into()),
                     ..Default::default()
                 }),
+                app_id: Some(APP_ID.into()),
+                icon: window_icon(),
                 ..Default::default()
             };
             let window = gpui_kit::open_window(options, cx, {
                 let send = send.clone();
-                move |window, cx| cx.new(|cx| AppView::new(send, settings_path, window, cx))
+                move |window, cx| {
+                    cx.new(|cx| AppView::new(send, settings, settings_path, window, cx))
+                }
             });
             cx.spawn(async move |cx| {
                 let (handle, view) = match window.await {

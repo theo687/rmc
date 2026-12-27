@@ -15,17 +15,78 @@ use rmc_core::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::app::CommandSink;
+use crate::{app::CommandSink, format};
 
 const LOAD_TEST_MESSAGES: usize = 10_000;
-const ROOMS: [(&str, &str); 6] = [
-    ("!load:demo", "Lasttest (10.000 Nachrichten)"),
-    ("!team:demo", "Projektteam"),
-    ("!pi:demo", "Raspberry Pi"),
-    ("!geo:demo", "Geopolitik"),
-    ("!ai:demo", "Agentische Systeme"),
-    ("!anna:demo", "Anna"),
+/// Raum der Testdaten.
+struct DemoRoom {
+    id: &'static str,
+    name: &'static str,
+    /// Letzte Nachricht und ihr Alter in Minuten.
+    preview: &'static str,
+    age: u64,
+    unread: u64,
+    mentions: u64,
+    encrypted: bool,
+}
+
+const ROOMS: [DemoRoom; 6] = [
+    DemoRoom {
+        id: "!pi:demo",
+        name: "Raspberry Pi",
+        preview: "Läuft wieder, jede Nacht um drei.",
+        age: 17,
+        unread: 0,
+        mentions: 0,
+        encrypted: true,
+    },
+    DemoRoom {
+        id: "!team:demo",
+        name: "Projektteam",
+        preview: "@du liest du noch gegen?",
+        age: 29,
+        unread: 4,
+        mentions: 1,
+        encrypted: false,
+    },
+    DemoRoom {
+        id: "!anna:demo",
+        name: "Anna",
+        preview: "Bis später!",
+        age: 15,
+        unread: 0,
+        mentions: 0,
+        encrypted: true,
+    },
+    DemoRoom {
+        id: "!geo:demo",
+        name: "Geopolitik",
+        preview: "Neuer Artikel liegt im Raum.",
+        age: 115,
+        unread: 1,
+        mentions: 0,
+        encrypted: false,
+    },
+    DemoRoom {
+        id: "!ai:demo",
+        name: "Agentische Systeme",
+        preview: "Und wer prüft den zweiten?",
+        age: 1450,
+        unread: 0,
+        mentions: 0,
+        encrypted: true,
+    },
+    DemoRoom {
+        id: LOAD_TEST_ROOM,
+        name: "Lasttest (10.000 Nachrichten)",
+        preview: "#10000 Kurzes Update.",
+        age: 1530,
+        unread: 0,
+        mentions: 0,
+        encrypted: true,
+    },
 ];
+const LOAD_TEST_ROOM: &str = "!load:demo";
 const BODIES: [&str; 6] = [
     "Kurzes Update.",
     "Äpfel, Öl und Übermut: Umlaute und ß werden sauber dargestellt.",
@@ -37,59 +98,6 @@ const BODIES: [&str; 6] = [
     "https://matrix.org",
 ];
 
-/// Letzte Nachricht und ihr Alter in Minuten je Raum.
-const PREVIEWS: [&str; 6] = [
-    "Kurzes Update.",
-    "@du bringst du wieder den Kuchen mit? 🍰",
-    "Das neue Gehäuse passt perfekt.",
-    "Neuer Artikel zum Thema, sehr lesenswert.",
-    "Zeile eins\nZeile zwei",
-    "Bis morgen!",
-];
-const AGES: [u64; 6] = [1, 5, 95, 1500, 4400, 21_000];
-
-/// Gespräch für die übrigen Räume: Absender (`d` bist du), Minuten vor jetzt, Text.
-const CONVERSATION: [(&str, u64, &str); 13] = [
-    (
-        "anna",
-        1512,
-        "Guten Morgen! Ich habe die Notizen vom Treffen aufgeräumt.",
-    ),
-    (
-        "anna",
-        1511,
-        "Der Bericht hängt hier dran, schaut gern noch mal drüber.",
-    ),
-    ("ben", 1495, "Danke dir! Lese ich heute Nachmittag."),
-    (
-        "d",
-        1490,
-        "Sieht gut aus. Bei Punkt 3 fehlt mir noch eine Zahl, die trage ich nach.",
-    ),
-    (
-        "clara",
-        74,
-        "Kleines Update vom Wochenende: Wir waren oben am See und hatten den \
-      ganzen Weg für uns. Falls ihr im Frühjahr Zeit habt, sollten wir das zusammen \
-      wiederholen. Mit dem Zug ist man in gut zwei Stunden dort.",
-    ),
-    ("clara", 73, "[Bild] see.jpg"),
-    ("ben", 70, "Oh wie schön 😍 Ich bin dabei!"),
-    (
-        "d",
-        66,
-        "Ich auch. Vorschläge:\n1. letztes Märzwochenende\n2. Ostern\n3. einfach spontan",
-    ),
-    ("anna", 58, "Ostern klappt bei mir nicht, sonst alles."),
-    (
-        "ben",
-        12,
-        "Dann nehmen wir das Märzwochenende. Ich schaue nach Zügen.",
-    ),
-    ("ben", 11, "https://matrix.org"),
-    ("anna", 6, "Perfekt, danke fürs Kümmern!"),
-    ("anna", 5, "@du bringst du wieder den Kuchen mit? 🍰"),
-];
 const DEMO_IMAGE: &[u8] = include_bytes!("../assets/demo.jpg");
 
 fn now_ms() -> u64 {
@@ -156,92 +164,196 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
     }
 }
 
-/// Gespräch mit Tagen, Lesemarke, Hinweis, Antwort, Bild und Datei.
-fn conversation(room: &str, now: u64) -> Vec<TimelineItem> {
-    let item = |key: &str, kind| TimelineItem {
-        key: format!("{room}-{key}"),
-        kind,
-    };
-    let at = |minutes: u64| now - minutes * 60_000;
-    let mut items = vec![
-        item(
-            "tag-1",
-            TimelineKind::DayDivider {
-                timestamp_ms: at(1512),
-            },
-        ),
-        item(
-            "hinweis",
-            TimelineKind::Notice {
-                text: "Clara ist dem Raum beigetreten".into(),
-            },
-        ),
-    ];
-    for (index, (sender, minutes, body)) in CONVERSATION.into_iter().enumerate() {
-        match index {
-            4 => items.push(item(
-                "tag-2",
-                TimelineKind::DayDivider {
-                    timestamp_ms: at(minutes),
+/// Eine Nachricht der Testgespräche; alles Übrige ergibt sich daraus.
+fn say(from: &str, now: u64, minutes: u64, body: &str) -> Message {
+    let sender_id = format!("@{}:demo", from.to_lowercase());
+    Message {
+        sender_id,
+        sender_name: from.into(),
+        body: body.into(),
+        formatted: None,
+        timestamp_ms: now - minutes * 60_000,
+        is_own: from == "Du",
+        edited: false,
+        editable: from == "Du",
+        send_state: SendState::Sent,
+        reactions: Vec::new(),
+        reply_to: None,
+        attachment: None,
+    }
+}
+
+fn reaction(key: &str, count: u32, mine: bool) -> Reaction {
+    Reaction {
+        key: key.into(),
+        count,
+        mine,
+    }
+}
+
+fn report() -> Option<Attachment> {
+    Some(Attachment {
+        kind: AttachmentKind::File,
+        filename: "Bericht.pdf".into(),
+        mime: Some("application/pdf".into()),
+        size: Some(482_000),
+        width: None,
+        height: None,
+    })
+}
+
+/// Gespräche und die Stelle, ab der sie ungelesen sind.
+fn messages(room: &str, now: u64) -> (Vec<Message>, Option<usize>) {
+    let say = |from: &str, minutes, body: &str| say(from, now, minutes, body);
+    match room {
+        "!pi:demo" => (
+            vec![
+                say(
+                    "Ben",
+                    1473,
+                    "Der Pi läuft seit gestern dauerhaft über 70 Grad. Hat jemand am Gehäuse \
+                     etwas geändert?",
+                ),
+                Message {
+                    edited: true,
+                    ..say(
+                        "Du",
+                        1466,
+                        "Der Lüfter hing. Neu eingesetzt, seitdem ist Ruhe.",
+                    )
                 },
-            )),
-            9 => items.push(item("gelesen", TimelineKind::ReadMarker)),
-            _ => {}
-        }
-        let (sender_id, sender_name) = match sender {
-            "anna" => ("@anna:demo", "Anna"),
-            "ben" => ("@ben:demo", "Ben"),
-            "clara" => ("@clara:demo", "Clara"),
-            _ => ("@du:demo", "Du"),
-        };
-        let reaction = |key: &str, count, mine| Reaction {
-            key: key.into(),
-            count,
-            mine,
-        };
-        let is_own = sender == "d";
-        items.push(item(
-            &index.to_string(),
-            TimelineKind::Message(Message {
-                sender_id: sender_id.into(),
-                sender_name: sender_name.into(),
-                body: body.into(),
-                formatted: None,
-                timestamp_ms: at(minutes),
-                is_own,
-                edited: index == 7,
-                editable: is_own,
-                send_state: SendState::Sent,
-                reactions: match index {
-                    5 => vec![reaction("❤️", 3, true), reaction("🏔️", 1, false)],
-                    9 => vec![reaction("👍", 2, false)],
-                    _ => Vec::new(),
-                },
-                reply_to: (index == 8).then(|| ReplyPreview {
-                    sender_name: "Du".into(),
-                    body: "Ich auch. Vorschläge:".into(),
-                }),
-                attachment: match index {
-                    1 => Some(Attachment {
-                        kind: AttachmentKind::File,
-                        filename: "Bericht.pdf".into(),
-                        mime: Some("application/pdf".into()),
-                        size: Some(482_000),
-                        width: None,
-                        height: None,
-                    }),
-                    5 => Some(Attachment {
+                Message {
+                    attachment: Some(Attachment {
                         kind: AttachmentKind::Image,
-                        filename: "see.jpg".into(),
+                        filename: "gehaeuse.jpg".into(),
                         mime: Some("image/jpeg".into()),
                         size: Some(DEMO_IMAGE.len() as u64),
                         width: Some(720),
                         height: Some(440),
                     }),
-                    _ => None,
+                    ..say("Du", 1465, "gehaeuse.jpg")
                 },
-            }),
-        ));
+                Message {
+                    reactions: vec![reaction("👍", 2, true), reaction("🎉", 1, false)],
+                    ..say("Anna", 54, "Sauber, das sind gut 20 Grad weniger.")
+                },
+                say(
+                    "Anna",
+                    53,
+                    "Im Bericht stehen die Messwerte der letzten Woche:",
+                ),
+                Message {
+                    attachment: report(),
+                    ..say("Anna", 53, "Bericht.pdf")
+                },
+                Message {
+                    reply_to: Some(ReplyPreview {
+                        sender_name: "Anna".into(),
+                        body: "Sauber, das sind gut 20 Grad weniger.".into(),
+                    }),
+                    ..say(
+                        "Ben",
+                        23,
+                        "Dann können wir das Backup wieder einschalten, oder?",
+                    )
+                },
+                say("Du", 17, "Läuft wieder, jede Nacht um drei."),
+            ],
+            Some(6),
+        ),
+        "!team:demo" => (
+            vec![
+                say(
+                    "Ben",
+                    37,
+                    "Der Bericht ist fertig. Ich habe die Zahlen aus dem letzten Treffen ergänzt.",
+                ),
+                Message {
+                    attachment: report(),
+                    ..say("Ben", 37, "Bericht.pdf")
+                },
+                say("Du", 34, "Danke, ich lese den Bericht gleich."),
+                Message {
+                    reactions: vec![reaction("👀", 1, false)],
+                    ..say(
+                        "Anna",
+                        31,
+                        "Die Einleitung gefällt mir. Nur die Überschrift auf Seite zwei ist noch \
+                         zu lang.",
+                    )
+                },
+                say("Ben", 29, "@du liest du noch gegen?"),
+            ],
+            Some(3),
+        ),
+        "!anna:demo" => (
+            vec![
+                say("Anna", 51, "Hast du heute Abend Zeit?"),
+                say("Du", 48, "Ja, ab sieben. Soll ich etwas mitbringen?"),
+                Message {
+                    reactions: vec![reaction("😂", 1, true)],
+                    ..say("Anna", 44, "Nur gute Laune.")
+                },
+                Message {
+                    send_state: SendState::Failed,
+                    ..say("Du", 42, "Bin unterwegs, kein Empfang.")
+                },
+                Message {
+                    send_state: SendState::Pending,
+                    ..say("Du", 15, "Bis später!")
+                },
+            ],
+            None,
+        ),
+        "!geo:demo" => (
+            vec![say("Mira", 115, "Neuer Artikel liegt im Raum.")],
+            Some(0),
+        ),
+        "!ai:demo" => (
+            vec![
+                say("Anna", 1455, "Der zweite Agent prüft jetzt den ersten."),
+                Message {
+                    reactions: vec![reaction("😂", 2, false)],
+                    ..say("Du", 1450, "Und wer prüft den zweiten?")
+                },
+            ],
+            None,
+        ),
+        _ => (Vec::new(), None),
+    }
+}
+
+/// Timeline eines Raums samt Tagen, Lesemarke und Hinweis.
+fn conversation(room: &str, now: u64) -> Vec<TimelineItem> {
+    let item = |key: String, kind| TimelineItem {
+        key: format!("{room}-{key}"),
+        kind,
+    };
+    let (messages, unread_from) = messages(room, now);
+    if messages.is_empty() {
+        return vec![item(
+            "hinweis".into(),
+            TimelineKind::Notice {
+                text: "Du bist dem Raum beigetreten.".into(),
+            },
+        )];
+    }
+    let mut items = Vec::new();
+    let mut last_day = String::new();
+    for (index, message) in messages.into_iter().enumerate() {
+        let timestamp_ms = message.timestamp_ms;
+        let day = format::day(timestamp_ms);
+        if day != last_day {
+            last_day = day;
+            items.push(item(
+                format!("tag-{index}"),
+                TimelineKind::DayDivider { timestamp_ms },
+            ));
+        }
+        if unread_from == Some(index) {
+            items.push(item("gelesen".into(), TimelineKind::ReadMarker));
+        }
+        items.push(item(index.to_string(), TimelineKind::Message(message)));
     }
     items
 }
@@ -250,17 +362,16 @@ fn rooms() -> Vec<RoomSummary> {
     let now = now_ms();
     ROOMS
         .iter()
-        .enumerate()
-        .map(|(index, (id, name))| RoomSummary {
-            id: (*id).into(),
-            name: (*name).into(),
+        .map(|room| RoomSummary {
+            id: room.id.into(),
+            name: room.name.into(),
             avatar_url: None,
-            unread: if index == 1 { 4 } else { u64::from(index == 3) },
-            mentions: u64::from(index == 1),
-            last_message: Some(PREVIEWS[index].into()),
-            last_activity_ms: Some(now - AGES[index] * 60_000),
-            is_direct: *name == "Anna",
-            is_encrypted: index.is_multiple_of(2),
+            unread: room.unread,
+            mentions: room.mentions,
+            last_message: Some(room.preview.into()),
+            last_activity_ms: Some(now - room.age * 60_000),
+            is_direct: room.name == "Anna",
+            is_encrypted: room.encrypted,
             is_invite: false,
         })
         .collect()
@@ -346,7 +457,7 @@ fn room_list(joined: &[String], left: &[String]) -> CoreEvent {
 }
 
 fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
-    let login = || {
+    let login = |device_verified, recovery| {
         vec![
             CoreEvent::Session(SessionState::LoggedIn {
                 user_id: "@du:demo".into(),
@@ -361,17 +472,19 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 room_ids: vec!["!pi:demo".into(), "!ai:demo".into()],
             }]),
             CoreEvent::Encryption {
-                device_verified: false,
-                recovery: RecoveryState::Incomplete,
+                device_verified,
+                recovery,
             },
         ]
     };
     match command {
-        Command::RestoreSession | Command::Login { .. } => login(),
+        Command::RestoreSession => login(false, RecoveryState::Incomplete),
+        // Zeigt nach dem Abmelden den anderen Fall: noch kein Backup.
+        Command::Login { .. } => login(true, RecoveryState::Disabled),
         Command::Logout => vec![CoreEvent::Session(SessionState::LoggedOut)],
         Command::OpenRoom { room_id } => {
             let now = now_ms();
-            let values = if room_id == ROOMS[0].0 {
+            let values = if room_id == LOAD_TEST_ROOM {
                 (0..LOAD_TEST_MESSAGES)
                     .map(|i| message(&room_id, i, LOAD_TEST_MESSAGES, now))
                     .collect::<Vec<_>>()
@@ -391,23 +504,32 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 },
             ]
         }
-        Command::SendText { room_id, body, .. } => {
+        Command::SendText {
+            room_id,
+            body,
+            reply_to,
+        } => {
             demo.sent += 1;
+            let reply_to = reply_to.and_then(|key| {
+                let item = demo
+                    .timelines
+                    .get(&room_id)?
+                    .iter()
+                    .find(|i| i.key == key)?;
+                match &item.kind {
+                    TimelineKind::Message(message) => Some(ReplyPreview {
+                        sender_name: message.sender_name.clone(),
+                        body: message.body.clone(),
+                    }),
+                    _ => None,
+                }
+            });
             let value = TimelineItem {
                 key: format!("{room_id}-sent-{}", demo.sent),
                 kind: TimelineKind::Message(Message {
-                    sender_id: "@du:demo".into(),
-                    sender_name: "Du".into(),
                     formatted: rmc_core::markdown_html(&body),
-                    body,
-                    timestamp_ms: now_ms(),
-                    is_own: true,
-                    edited: false,
-                    editable: true,
-                    send_state: SendState::Sent,
-                    reactions: Vec::new(),
-                    reply_to: None,
-                    attachment: None,
+                    reply_to,
+                    ..say("Du", now_ms(), 0, &body)
                 }),
             };
             if let Some(items) = demo.timelines.get_mut(&room_id) {
@@ -424,6 +546,9 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 ("🔑", "Key"),
                 ("🚀", "Rocket"),
                 ("🌍", "Globe"),
+                ("🎩", "Hat"),
+                ("🍕", "Pizza"),
+                ("🎸", "Guitar"),
             ]
             .map(|(symbol, description)| Emoji {
                 symbol: symbol.into(),
@@ -445,9 +570,15 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 reason: "Vom Nutzer abgebrochen".into(),
             })]
         }
-        Command::EnableRecovery => vec![CoreEvent::RecoveryKey {
-            key: Secret("DEMO 1234 5678 9abc".into()),
-        }],
+        Command::EnableRecovery => vec![
+            CoreEvent::RecoveryKey {
+                key: Secret("EsTD 4mQ7 rK2x Wn8p Yc5v Hb3t Lg9s Zf6j Qa1d Xe4u Ro7k Ti2w".into()),
+            },
+            CoreEvent::Encryption {
+                device_verified: true,
+                recovery: RecoveryState::Enabled,
+            },
+        ],
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
             message.formatted = rmc_core::markdown_html(&body);
             message.body = body;

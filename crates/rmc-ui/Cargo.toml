@@ -14,3 +14,5 @@ gpui-kit.workspace = true
 chrono.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 notify-rust = "4"
+# Eigene Chathintergründe und Fenstersymbol; dieselbe Fassung nutzt GPUI ohnehin.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }

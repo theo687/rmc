@@ -8,7 +8,7 @@ use crate::{app::AppView, settings::Settings};
 const BODY_LIMIT: usize = 200;
 
 /// Titel und Text nach den Einstellungen.
-fn content(settings: Settings, notification: &Notification) -> (String, String) {
+fn content(settings: &Settings, notification: &Notification) -> (String, String) {
     if !settings.preview {
         return ("Matrix".into(), "Neue Nachricht".into());
     }
@@ -49,11 +49,12 @@ impl AppView {
         let visible = self.window_active
             && self.invite.is_none()
             && self.message_search.is_none()
+            && !self.show_settings
             && self.open.active() == Some(notification.room_id.as_str());
         if !self.settings.notifications || visible {
             return;
         }
-        let (title, body) = content(self.settings, notification);
+        let (title, body) = content(&self.settings, notification);
         // Der Aufruf kann blockieren, deshalb nicht im Oberflächen-Thread.
         cx.background_spawn(async move {
             let shown = notify_rust::Notification::new()
@@ -87,12 +88,12 @@ mod tests {
             preview: false,
             ..Settings::default()
         };
-        let (title, body) = content(hidden, &notification);
+        let (title, body) = content(&hidden, &notification);
         assert_eq!(
             (title.as_str(), body.as_str()),
             ("Matrix", "Neue Nachricht")
         );
-        let (title, body) = content(Settings::default(), &notification);
+        let (title, body) = content(&Settings::default(), &notification);
         assert_eq!(title, "Anna hat dich in Geheim erwähnt");
         assert_eq!(body.chars().count(), 201);
     }

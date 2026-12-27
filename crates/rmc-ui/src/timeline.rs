@@ -1,164 +1,145 @@
 //! Chatansicht: Kopfzeile, virtualisierte Timeline und Eingabefeld.
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    input::Textarea,
-    message_scroller::MessageScroller,
-};
+use std::time::Duration;
+
+use gpui_kit::component::{input::Textarea, message_scroller::MessageScroller};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{AttachmentKind, Message, RoomSummary, SendState, TimelineItem, TimelineKind};
+use rmc_core::{
+    Attachment, AttachmentKind, Message, RoomSummary, SendState, TimelineItem, TimelineKind,
+};
 
 use crate::attachments::is_only_file_name;
 use crate::{
     app::{AppView, ReplyTarget},
     format, message_body,
-    theme::{HEADER_HEIGHT, TEXT_BODY, TEXT_CAPTION, TEXT_LABEL, TEXT_SMALL, tone},
-    widgets::{Shape, avatar, group_label, icon_button, placeholder, unread_badge},
+    theme::{
+        Colors, EMOJI_WEIGHT, Glyph, HEADER_HEIGHT, RADIUS, RADIUS_JOINT, RADIUS_LARGE, TEXT_BODY,
+        TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL, TypeScale as _, colors, tone,
+    },
+    widgets::{Shape, avatar, edge_fade, glyph, icon_button, placeholder},
 };
 
 /// Zeilen vom Anfang, ab denen ältere Nachrichten geladen werden.
 const PREFETCH_ROWS: usize = 10;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 /// Breiter werden Nachrichten auf großen Bildschirmen schlecht lesbar.
-pub(crate) const CONTENT_WIDTH: Pixels = px(860.);
-/// Spalte für Profilbild bzw. Uhrzeit neben den Nachrichten.
-const GUTTER: Pixels = px(36.);
-/// So viele ungelesene Räume schlägt die leere Ansicht höchstens vor.
-const SUGGESTIONS: usize = 4;
+const CONTENT_WIDTH: Pixels = px(880.);
+const BUBBLE_WIDTH: Pixels = px(540.);
+/// Einblenden einer neuen Nachricht, die einzige Bewegung der Oberfläche.
+pub(crate) const ENTRY_DURATION: Duration = Duration::from_millis(220);
+/// So weit zurück wird nach dem Absender eines Zitats gesucht.
+const QUOTE_LOOKBACK: usize = 300;
 
-/// Zeile der Timeline: mittig und auf Lesebreite begrenzt.
-fn centered_row(content: impl IntoElement) -> Div {
-    div().w_full().flex().justify_center().child(content)
+/// Lage einer Nachricht in ihrer Gruppe.
+#[derive(Clone, Copy)]
+struct Placement {
+    /// Schließt an die vorige Nachricht an.
+    continues: bool,
+    /// Die nächste Nachricht schließt an.
+    continued: bool,
+    /// Unter der vorigen Nachricht hängen Reaktionen.
+    below_reactions: bool,
+    /// In Direktnachrichten entfallen Avatar und Name.
+    direct: bool,
 }
 
 impl AppView {
-    pub(crate) fn render_room(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if let Some(room) = self
             .invite
             .as_ref()
             .and_then(|id| self.rooms.iter().find(|r| r.id == *id && r.is_invite))
             .cloned()
         {
-            return self.render_invite(&room, cx).into_any_element();
+            return self.render_invite(&room, cx);
         }
         let Some(room) = self
             .open
             .active()
             .and_then(|id| self.rooms.iter().find(|room| room.id == id))
+            .cloned()
         else {
-            return self.render_no_room(cx).into_any_element();
-        };
-        let header = self.room_header(room, cx);
-        let composer = self.render_composer(room, cx);
-
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(self.render_timeline(cx))
-            .child(composer)
-            .into_any_element()
-    }
-
-    /// Startansicht: Hinweis und schneller Weg zu ungelesenen Räumen.
-    fn render_no_room(&self, cx: &mut Context<Self>) -> Div {
-        let mut unread: Vec<&RoomSummary> = self
-            .rooms
-            .iter()
-            .filter(|room| room.unread > 0 && !room.is_invite)
-            .collect();
-        // Räume mit Erwähnungen zuerst, sonst in der Reihenfolge der Raumliste.
-        unread.sort_by_key(|room| room.mentions == 0);
-        let text = if unread.is_empty() {
-            "Such dir links einen Raum aus, um mitzulesen und zu schreiben."
-        } else {
-            "Such dir links einen Raum aus oder lies hier weiter."
-        };
-        let border = cx.theme().border;
-        let hover = cx.theme().accent;
-        let rows: Vec<_> = unread
-            .iter()
-            .take(SUGGESTIONS)
-            .map(|room| {
-                let id = room.id.clone();
-                div()
-                    .id(SharedString::from(format!("unread-{id}")))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
-                    .child(avatar(
-                        &room.id,
-                        &room.name,
-                        px(32.),
-                        Shape::of_room(room.is_direct),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(TEXT_LABEL)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(room.name.clone()),
-                    )
-                    .children(unread_badge(room.unread, room.mentions, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_room(id.clone(), window, cx);
-                    }))
-            })
-            .collect();
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .p_6()
-            .child(placeholder(
-                IconName::MessagesSquare,
+            return div().size_full().flex().flex_col().child(placeholder(
                 "Kein Raum geöffnet",
-                text,
+                "Wähle links einen Raum. Mit der Suche findest du auch einzelne Nachrichten.",
                 cx,
-            ))
-            .when(!rows.is_empty(), |view| {
-                view.child(
-                    div()
-                        .mt_6()
-                        .w(px(340.))
-                        .max_w_full()
-                        .p_2()
-                        .rounded(cx.theme().radius_lg)
-                        .border_1()
-                        .border_color(border)
-                        .child(group_label("Ungelesen", cx).px_2().py_1())
-                        .children(rows),
-                )
-            })
+            ));
+        };
+        if self.composer_encrypted != Some(room.is_encrypted) {
+            self.composer_encrypted = Some(room.is_encrypted);
+            let hint = if room.is_encrypted {
+                "Nachricht"
+            } else {
+                "Unverschlüsselte Nachricht"
+            };
+            self.composer.update(cx, |composer, cx| {
+                composer.set_placeholder(hint, window, cx)
+            });
+        }
+        let header = self.room_header(&room, cx);
+        let timeline = self.render_timeline(room.is_direct, cx);
+        let composer = self.render_composer(window, cx);
+
+        div().size_full().flex().flex_col().child(header).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .flex()
+                .flex_col()
+                .children(self.backdrop_layer(cx))
+                .child(timeline)
+                .child(composer),
+        )
     }
 
     fn room_header(&self, room: &RoomSummary, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let kind = if room.is_direct {
-            "Direktnachricht"
-        } else {
-            "Raum"
-        };
+        let c = colors(cx);
         let (icon, security) = if room.is_encrypted {
-            (IconName::Lock, "Verschlüsselt")
+            (Glyph::Lock, "Verschlüsselt")
         } else {
-            (IconName::LockOpen, "Unverschlüsselt")
+            (Glyph::LockOpen, "Nicht verschlüsselt")
         };
+        let menu = self.room_menu.then(|| {
+            deferred(
+                div()
+                    .absolute()
+                    .top(px(50.))
+                    .right_0()
+                    .w(px(220.))
+                    .p_1()
+                    .rounded(RADIUS)
+                    .bg(c.panel)
+                    .border_1()
+                    .border_color(c.line)
+                    .shadow(c.pop())
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.room_menu = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .id("leave")
+                            .role(Role::Button)
+                            .aria_label("Raum verlassen")
+                            .h(px(40.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .text_color(c.danger)
+                            .cursor_pointer()
+                            .hover(move |item| item.bg(c.hover))
+                            .child("Raum verlassen")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.room_menu = false;
+                                this.confirm_leave = true;
+                                this.focus_view(window, cx);
+                            })),
+                    ),
+            )
+        });
         div()
             .flex_none()
             .h(HEADER_HEIGHT)
@@ -167,12 +148,10 @@ impl AppView {
             .flex()
             .items_center()
             .gap_3()
-            .border_b_1()
-            .border_color(theme.border)
             .child(avatar(
                 &room.id,
                 &room.name,
-                px(36.),
+                px(40.),
                 Shape::of_room(room.is_direct),
                 cx,
             ))
@@ -183,43 +162,56 @@ impl AppView {
                     .child(
                         div()
                             .truncate()
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::BOLD)
+                            .type_scale(TEXT_HEAD)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(room.name.clone()),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .text_size(TEXT_CAPTION)
-                            .line_height(px(16.))
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(icon).with_size(px(12.)))
-                            .child(format!("{security} · {kind}")),
+                            .gap(px(5.))
+                            .type_scale(TEXT_SMALL)
+                            .text_color(c.muted)
+                            .child(glyph(icon, px(13.)))
+                            .child(security),
                     ),
             )
             .child(
-                icon_button("room-search", IconName::Search, "In diesem Raum suchen")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_room_search(window, cx))),
-            )
-            .child(
-                icon_button("leave", IconName::LogOut, "Raum verlassen").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.confirm_leave = true;
-                        this.focus_dialog(window, cx);
-                    },
-                )),
+                div()
+                    .flex()
+                    .relative()
+                    .child(
+                        icon_button(
+                            "room-search",
+                            Glyph::Search,
+                            px(44.),
+                            "In diesem Raum suchen",
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_room_search(window, cx)),
+                        ),
+                    )
+                    .child(
+                        icon_button("room-menu", Glyph::More, px(44.), "Weitere Aktionen", cx)
+                            .aria_expanded(self.room_menu)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.room_menu = true;
+                                this.focus_view(window, cx);
+                            })),
+                    )
+                    .children(menu),
             )
     }
 
-    fn render_timeline(&self, cx: &mut Context<Self>) -> Div {
+    fn render_timeline(&self, direct: bool, cx: &mut Context<Self>) -> Div {
         let (loading, empty) = self
             .open
             .active_timeline()
             .map_or((false, true), |t| (t.loading, t.items.is_empty()));
-        let theme = cx.theme();
-        let (popover, border, muted) = (theme.popover, theme.border, theme.muted_foreground);
+        let c = colors(cx);
+        let backdrop = self.backdrop_color(cx);
         let view = cx.entity();
 
         let messages = MessageScroller::new("timeline", self.scroller.clone(), move |ix, _, cx| {
@@ -227,13 +219,17 @@ impl AppView {
                 let view = view.clone();
                 cx.defer(move |cx| view.update(cx, |this, cx| this.load_older(cx)));
             }
-            view.update(cx, |this, cx| this.render_item(ix, cx))
+            view.update(cx, |this, cx| this.render_item(ix, direct, cx))
         })
-        .with_list_style(StyleRefinement::default().pb(px(12.)))
-        .with_row_style(StyleRefinement::default().pb(px(0.)))
-        .with_bottom_fade(theme.background)
+        .with_list_style(StyleRefinement::default().pt(px(20.)).pb(px(14.)))
+        .with_row_style(StyleRefinement::default().pb(px(0.)).px(px(0.)))
         .with_jump_button_label("Zu den neuesten Nachrichten")
-        .with_jump_button_style(StyleRefinement::default().bg(popover).shadow_md())
+        .with_jump_button_style(
+            StyleRefinement::default()
+                .bg(c.panel)
+                .border_color(c.line)
+                .shadow(c.pop()),
+        )
         .size_full();
 
         let state = (empty && !loading).then(|| {
@@ -243,18 +239,17 @@ impl AppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(placeholder(
-                    IconName::MessageSquareText,
-                    "Noch keine Nachrichten",
-                    "Schreib die erste.",
-                    cx,
-                ))
+                .child(
+                    self.standalone(&c)
+                        .text_color(c.muted)
+                        .child("Noch keine Nachrichten. Schreib die erste."),
+                )
         });
         // Schwebt über der Liste, damit beim Nachladen nichts springt.
         let progress = loading.then(|| {
             div()
                 .absolute()
-                .top_3()
+                .top_2()
                 .left_0()
                 .right_0()
                 .flex()
@@ -262,15 +257,11 @@ impl AppView {
                 .child(
                     div()
                         .px_3()
-                        .py_1()
+                        .py_0p5()
                         .rounded_full()
-                        .border_1()
-                        .border_color(border)
-                        .bg(popover)
-                        .shadow_md()
-                        .text_size(TEXT_CAPTION)
-                        .line_height(px(16.))
-                        .text_color(muted)
+                        .bg(backdrop)
+                        .type_scale(TEXT_SMALL)
+                        .text_color(c.muted)
                         .child(if empty {
                             "Nachrichten werden geladen…"
                         } else {
@@ -283,156 +274,145 @@ impl AppView {
             .min_h_0()
             .relative()
             .child(messages)
+            // Auf einem Bild wäre ein Verlauf in eine Farbe ein grauer Streifen.
+            .when(!self.has_image_backdrop(), |timeline| {
+                timeline
+                    .child(
+                        edge_fade(backdrop, px(28.), true)
+                            .right(px(12.))
+                            // Folgt der Ecke des Hintergrunds.
+                            .rounded_tl(RADIUS_LARGE),
+                    )
+                    .child(edge_fade(backdrop, px(14.), false).right(px(12.)))
+            })
             .children(state)
             .children(progress)
     }
 
+    /// Freistehender Text; auf einem Bild bekommt er eine eigene Fläche.
+    fn standalone(&self, c: &Colors) -> Div {
+        div().when(self.has_image_backdrop(), |text| {
+            text.px(px(10.)).py(px(3.)).rounded(px(13.)).bg(c.chat)
+        })
+    }
+
     /// Zeile im Eingabefeld: worauf geantwortet oder was bearbeitet wird.
     fn composer_context(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let (icon, title, text) = if self.editing.is_some() {
-            (
-                IconName::Pencil,
-                "Nachricht bearbeiten".to_owned(),
-                "Esc bricht ab".to_owned(),
-            )
+        let (title, text) = if let Some(editing) = &self.editing {
+            ("Nachricht bearbeiten".to_owned(), editing.body.as_str())
         } else {
             let reply = self.reply_to.as_ref()?;
-            (
-                IconName::Reply,
-                format!("Antwort an {}", reply.sender_name),
-                format::first_line(&reply.body),
-            )
+            let title = if reply.is_own {
+                "Antwort auf deine Nachricht".to_owned()
+            } else {
+                format!("Antwort an {}", reply.sender_name)
+            };
+            (title, reply.body.as_str())
         };
-        let theme = cx.theme();
         Some(
             div()
+                .pt(px(10.))
+                .pl(px(18.))
+                .pr_2()
                 .flex()
                 .items_center()
-                .gap_3()
-                .pl_4()
-                .pr_2()
-                .py_1p5()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_size(TEXT_SMALL)
-                .child(Icon::new(icon).with_size(px(16.)).text_color(theme.primary))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
+                .gap_2()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child(text),
+                        .type_scale(TEXT_SMALL)
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(colors(cx).muted)
+                                .child(format::first_line(text)),
+                        ),
                 )
                 .child(
-                    icon_button("cancel-context", IconName::Close, "Abbrechen (Esc)")
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.cancel_edit(window, cx);
-                            this.reply_to = None;
-                            cx.notify();
-                        })),
+                    icon_button(
+                        "cancel-context",
+                        Glyph::Close,
+                        px(36.),
+                        "Abbrechen (Esc)",
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_context(window, cx))),
                 ),
         )
     }
 
-    fn render_composer(&self, room: &RoomSummary, cx: &mut Context<Self>) -> Div {
+    fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let context = self.composer_context(cx);
-        let theme = cx.theme();
-        let editing = self.editing.is_some();
-        let hint = if room.is_encrypted {
-            "Enter sendet, Umschalt+Enter beginnt eine neue Zeile"
+        let c = colors(cx);
+        let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let ready = self.can_send();
+        let send_label = if self.editing.is_some() {
+            "Änderung speichern"
         } else {
-            "Dieser Raum ist nicht verschlüsselt · Enter sendet, Umschalt+Enter beginnt eine neue Zeile"
+            "Senden"
         };
+        let send = icon_button("send", Glyph::Send, px(40.), send_label, cx)
+            .text_color(if ready { c.on_primary } else { c.edge })
+            .when(ready, |button| {
+                button
+                    .bg(c.primary)
+                    .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
+            });
         let field = div()
             .w_full()
-            .max_w(CONTENT_WIDTH)
+            .max_w(CONTENT_WIDTH - px(40.))
             .flex()
             .flex_col()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.input)
-            .bg(theme.popover)
+            .rounded(px(24.))
+            .bg(c.incoming)
+            .when(focused, |field| field.shadow(c.focus_ring()))
             .children(context)
             .child(
                 div()
+                    .p_1()
                     .flex()
                     .items_end()
-                    .gap_1()
-                    .p(px(7.))
+                    .gap_0p5()
                     .child(
-                        icon_button("attach", IconName::Paperclip, "Datei oder Bild senden")
+                        icon_button("attach", Glyph::Plus, px(40.), "Datei oder Bild senden", cx)
                             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Textarea::new(&self.composer)
-                                .appearance(false)
-                                .text_size(TEXT_BODY),
-                        ),
-                    )
-                    .child(
-                        Button::new("send")
-                            .map(|button| {
-                                if self.can_send() {
-                                    button.primary()
-                                } else {
-                                    button.ghost()
-                                }
-                            })
-                            .icon(if editing {
-                                IconName::Check
-                            } else {
-                                IconName::SendHorizontal
-                            })
-                            .tooltip(if editing {
-                                "Änderung speichern"
-                            } else {
-                                "Senden"
-                            })
-                            .disabled(!self.can_send())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.send_message(window, cx)),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(-6.))
+                            .min_h(px(40.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                Textarea::new(&self.composer)
+                                    .appearance(false)
+                                    .text_size(TEXT_BODY.0)
+                                    .line_height(px(22.)),
                             ),
-                    ),
+                    )
+                    .child(send),
             );
         div()
             .flex_none()
-            .px_4()
-            .pb_2()
+            .relative()
+            .px_5()
+            .pt_1()
+            .pb_4()
             .flex()
-            .flex_col()
-            .items_center()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.cancel_edit(window, cx);
-                    this.reply_to = None;
-                    cx.notify();
-                }
-            }))
+            .justify_center()
             .child(field)
-            .child(
-                div()
-                    .w_full()
-                    .max_w(CONTENT_WIDTH)
-                    .pt_1p5()
-                    .px_2()
-                    .truncate()
-                    .text_size(px(11.))
-                    .line_height(px(14.))
-                    .text_color(theme.muted_foreground)
-                    .child(hint),
-            )
     }
 
-    fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&mut self, ix: usize, direct: bool, cx: &mut Context<Self>) -> AnyElement {
         let preview = self
             .open
             .active_timeline()
@@ -453,212 +433,333 @@ impl AppView {
         let Some(item) = timeline.items.get(ix) else {
             return Empty.into_any_element();
         };
-        let theme = cx.theme();
-        let line = |color: Hsla| div().flex_1().h(px(1.)).bg(color);
-        let row = || {
+        let c = colors(cx);
+        let centered = |top: f32, bottom: f32, text: Div| {
             div()
-                .w_full()
-                .max_w(CONTENT_WIDTH)
+                .pt(px(top))
+                .pb(px(bottom))
                 .flex()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .text_size(TEXT_CAPTION)
-                .line_height(px(18.))
+                .justify_center()
+                .child(text)
         };
         let content = match &item.kind {
             TimelineKind::Message(message) => {
-                self.render_message(item, message, timeline.is_continuation(ix), cx)
+                let place = Placement {
+                    continues: timeline.is_continuation(ix),
+                    continued: timeline.is_continuation(ix + 1),
+                    below_reactions: ix.checked_sub(1).is_some_and(|previous| {
+                        matches!(&timeline.items[previous].kind,
+                            TimelineKind::Message(message) if !message.reactions.is_empty())
+                    }),
+                    direct,
+                };
+                self.render_message(item, message, place, cx)
             }
-            TimelineKind::DayDivider { timestamp_ms } => row()
-                .pt_5()
+            TimelineKind::DayDivider { timestamp_ms } => centered(
+                22.,
+                6.,
+                self.standalone(&c)
+                    .type_scale(TEXT_CAPTION)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.muted)
+                    .child(format::day(*timestamp_ms)),
+            )
+            .into_any_element(),
+            TimelineKind::ReadMarker => div()
+                .pt(px(22.))
                 .pb_1()
-                .child(line(theme.border))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(format::day(*timestamp_ms)),
-                )
-                .child(line(theme.border))
+                .flex()
+                .items_center()
+                .gap_3()
+                .type_scale(TEXT_CAPTION)
+                .font_weight(FontWeight::BOLD)
+                .text_color(c.signal)
+                .child(self.standalone(&c).child("Neu"))
+                .child(div().flex_1().h(px(1.)).bg(c.signal))
                 .into_any_element(),
-            TimelineKind::ReadMarker => row()
-                .pt_3()
-                .child(line(theme.primary.opacity(0.5)))
-                .child(
-                    div()
-                        .px_2()
-                        .rounded_full()
-                        .bg(theme.primary)
-                        .text_color(theme.primary_foreground)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Neue Nachrichten"),
-                )
-                .child(line(theme.primary.opacity(0.5)))
-                .into_any_element(),
-            TimelineKind::Notice { text } => row()
-                .py_1()
-                .text_size(TEXT_SMALL)
-                .text_color(theme.muted_foreground)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(GUTTER)
-                        .flex()
-                        .justify_center()
-                        .child(Icon::new(IconName::Info).with_size(px(14.))),
-                )
-                .child(div().flex_1().min_w_0().child(text.clone()))
-                .into_any_element(),
+            TimelineKind::Notice { text } => centered(
+                12.,
+                0.,
+                self.standalone(&c)
+                    .max_w_full()
+                    .type_scale(TEXT_SMALL)
+                    .text_center()
+                    .text_color(c.muted)
+                    .child(text.clone()),
+            )
+            .into_any_element(),
         };
-        centered_row(content).into_any_element()
+        // Mittig und auf Lesebreite begrenzt.
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(div().w_full().max_w(CONTENT_WIDTH).px_5().child(content))
+            .into_any_element()
     }
 
     fn render_message(
         &self,
         item: &TimelineItem,
         message: &Message,
-        continuation: bool,
+        place: Placement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let reactions = (!message.reactions.is_empty()).then(|| self.reactions(item, message, cx));
-        let actions = self.message_actions(item, message, cx);
-        let attachment = message
-            .attachment
-            .as_ref()
-            .map(|attachment| self.render_attachment(&item.key, attachment, cx));
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let hover = theme.accent.opacity(0.4);
-        let key = SharedString::from(item.key.clone());
-
-        let header = (!continuation).then(|| {
-            div()
-                .flex()
-                .items_baseline()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(TEXT_LABEL)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tone(&message.sender_id, cx).ink)
-                        .child(message.sender_name.clone()),
+        let own = message.is_own;
+        let c = colors(cx);
+        let gutter = (!own && !place.direct).then(|| {
+            if place.continues {
+                div().flex_none().w(px(32.))
+            } else {
+                avatar(
+                    &message.sender_id,
+                    &message.sender_name,
+                    px(32.),
+                    Shape::Person,
+                    cx,
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(TEXT_CAPTION)
-                        .text_color(muted)
-                        .child(format::time(message.timestamp_ms)),
-                )
+            }
         });
-        let quote = message.reply_to.as_ref().map(|reply| {
-            div()
-                .mt_0p5()
-                .mb_1()
-                .max_w(px(560.))
-                .pl_3()
-                .py_0p5()
-                .border_l(px(3.))
-                .border_color(theme.primary.opacity(0.6))
-                .text_size(TEXT_SMALL)
-                .line_height(px(19.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(reply.sender_name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(muted)
-                        .child(format::first_line(&reply.body)),
-                )
-        });
-        let status = match message.send_state {
-            SendState::Pending => Some((Some(IconName::Clock), "Wird gesendet…", muted)),
-            SendState::Failed => Some((
-                Some(IconName::CircleAlert),
-                "Senden fehlgeschlagen",
-                theme.danger,
-            )),
-            SendState::Sent => message.edited.then_some((None, "bearbeitet", muted)),
+        let gap = match (place.continues, place.below_reactions) {
+            (true, true) => px(6.),
+            (true, false) => px(2.),
+            _ => px(12.),
         };
-        let status = status.map(|(icon, text, color)| {
+        let column = div()
+            .relative()
+            .min_w_0()
+            .max_w(BUBBLE_WIDTH)
+            .flex()
+            .flex_col()
+            .map(|column| {
+                if own {
+                    column.items_end()
+                } else {
+                    column.items_start()
+                }
+            })
+            .child(self.bubble(item, message, place, &c, cx))
+            .children(
+                (!message.reactions.is_empty()).then(|| self.reactions(item, message, &c, cx)),
+            )
+            .children(self.message_tools(item, message, cx))
+            .children(self.reaction_picker(item, own, &c, cx));
+        let row = div()
+            .group("message")
+            .w_full()
+            .pt(gap)
+            .flex()
+            .when(own, |row| row.justify_end())
+            .child(
+                div()
+                    .max_w(relative(if gutter.is_some() { 0.82 } else { 0.76 }))
+                    .min_w_0()
+                    .flex()
+                    .gap_2()
+                    .children(gutter)
+                    .child(column),
+            );
+        let fresh = self.is_fresh(&item.key) && !cx.reduce_motion();
+        if !fresh {
+            return row.into_any_element();
+        }
+        // Nur versetzt gezeichnet: die Höhe der Zeile bleibt gleich.
+        row.relative()
+            .with_animation(
+                SharedString::from(format!("neu-{}", item.key)),
+                Animation::new(ENTRY_DURATION).with_easing(ease_out_quint()),
+                |row, progress| row.top(px(10. * (1. - progress))),
+            )
+            .into_any_element()
+    }
+
+    fn bubble(
+        &self,
+        item: &TimelineItem,
+        message: &Message,
+        place: Placement,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let own = message.is_own;
+        let key = SharedString::from(item.key.clone());
+        let attachment = message.attachment.as_ref();
+        let picture = attachment
+            .is_some_and(|a| matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video));
+        let show_body = attachment.is_none_or(|a| !is_only_file_name(&message.body, a));
+        let sender = (!own && !place.continues && !place.direct).then(|| {
+            div()
+                .max_w_full()
+                .truncate()
+                .type_scale(TEXT_SMALL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tone(&message.sender_id, cx).ink)
+                .child(message.sender_name.clone())
+                .when(picture, |name| name.px_2().pt_0p5())
+        });
+        let quote = message
+            .reply_to
+            .as_ref()
+            .map(|reply| self.quote(&reply.sender_name, &reply.body, own, c, cx));
+        let attachment = attachment.map(|attachment| {
+            self.attachment_part(&item.key, message, attachment, picture && !show_body, c, cx)
+        });
+        let body = show_body.then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .justify_end()
+                .gap_x_3()
+                .when(picture, |body| body.px_2().pb_1())
+                .child(
+                    div()
+                        .flex_auto()
+                        .min_w_0()
+                        .child(message_body::render(&key, message, cx)),
+                )
+                .child(message_meta(message, own_or(own, c.meta_out, c.muted), c))
+        });
+
+        let joint = |joined: bool| if joined { RADIUS_JOINT } else { RADIUS_LARGE };
+        let (top, bottom) = (joint(place.continues), joint(place.continued));
+        div()
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .map(|bubble| match (picture, message.attachment.is_some()) {
+                (true, _) => bubble.p_1(),
+                (false, true) => bubble.p_2(),
+                _ => bubble.px_3().pt(px(7.)).pb_2(),
+            })
+            .map(|bubble| {
+                if own {
+                    bubble
+                        .bg(c.out)
+                        .rounded_l(RADIUS_LARGE)
+                        .rounded_tr(top)
+                        .rounded_br(bottom)
+                } else {
+                    bubble
+                        .bg(c.incoming)
+                        .rounded_r(RADIUS_LARGE)
+                        .rounded_tl(top)
+                        .rounded_bl(bottom)
+                }
+            })
+            .children(sender)
+            .children(quote)
+            .children(attachment)
+            .children(body)
+    }
+
+    fn quote(&self, name: &str, body: &str, own: bool, c: &Colors, cx: &App) -> Div {
+        // Das Zitat nennt nur den Namen; die Farbe hängt aber an der ID.
+        let author = self.open.active_timeline().and_then(|timeline| {
+            timeline
+                .items
+                .iter()
+                .rev()
+                .take(QUOTE_LOOKBACK)
+                .find_map(|item| match &item.kind {
+                    TimelineKind::Message(m) if m.sender_name == name => {
+                        Some((m.sender_id.as_str(), m.is_own))
+                    }
+                    _ => None,
+                })
+        });
+        let ink = match author {
+            Some((id, false)) => tone(id, cx).ink,
+            _ => c.text,
+        };
+        div()
+            .min_w_0()
+            .mx(px(-4.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .bg(own_or(own, c.quote_out, c.field))
+            .type_scale(TEXT_SMALL)
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .child(name.to_owned()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_color(own_or(own, c.meta_out, c.muted))
+                    .child(format::first_line(body)),
+            )
+    }
+
+    fn attachment_part(
+        &self,
+        key: &str,
+        message: &Message,
+        attachment: &Attachment,
+        // Ohne Bildunterschrift steht die Zeit auf dem Bild.
+        time_on_picture: bool,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if matches!(
+            attachment.kind,
+            AttachmentKind::Image | AttachmentKind::Video
+        ) {
+            let time = time_on_picture.then(|| {
+                div()
+                    .absolute()
+                    .right_2()
+                    .bottom_2()
+                    .h(px(20.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded(px(10.))
+                    .bg(rgba(0x0C0E12C7))
+                    .child(message_meta(message, white(), c).text_color(white()))
+            });
+            return self
+                .render_picture(key, attachment, c)
+                .relative()
+                .children(time);
+        }
+        let meta = own_or(message.is_own, c.meta_out, c.muted);
+        // Steht Text darunter, trägt er schon Zeit und Zustand.
+        let bare = is_only_file_name(&message.body, attachment);
+        self.render_file(key, attachment, message.is_own, c, cx, |details| {
             div()
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(color)
-                .children(icon.map(|icon| Icon::new(icon).with_size(px(12.))))
-                .child(text)
-        });
-        let show_body = message
-            .attachment
-            .as_ref()
-            .is_none_or(|attachment| !is_only_file_name(&message.body, attachment));
-
-        let gutter = if continuation {
-            // Uhrzeit nur beim Überfahren, sonst wirkt die Spalte unruhig.
-            div()
-                .flex_none()
-                .w(GUTTER)
-                .text_size(px(11.))
-                .text_color(muted)
-                .text_center()
-                .invisible()
-                .group_hover("message", |time| time.visible())
-                .child(format::time(message.timestamp_ms))
-        } else {
-            avatar(
-                &message.sender_id,
-                &message.sender_name,
-                GUTTER,
-                Shape::Person,
-                cx,
-            )
-        };
-
-        div()
-            .id(key.clone())
-            .group("message")
-            .relative()
-            .w_full()
-            .max_w(CONTENT_WIDTH)
-            // Platz für die Aktionsleiste auch bei einzeiligen Nachrichten.
-            .min_h(px(28.))
-            .flex()
-            .gap_3()
-            .px_2()
-            .py(px(3.))
-            .rounded(theme.radius)
-            .when(!continuation, |row| row.mt_3())
-            .hover(move |row| row.bg(hover))
-            .child(gutter)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .children(header)
-                    .children(quote)
-                    .children(show_body.then(|| message_body::render(&key, message, cx)))
-                    .children(attachment)
-                    .children(status)
-                    .children(reactions),
-            )
-            .children(actions)
-            .into_any_element()
+                .type_scale(TEXT_CAPTION)
+                .text_color(meta)
+                .child(if bare {
+                    format!("{details} ·")
+                } else {
+                    details
+                })
+                .children(bare.then(|| message_meta(message, meta, c)))
+        })
     }
 
-    fn reactions(&self, item: &TimelineItem, message: &Message, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (primary, border, hover) = (theme.primary, theme.border, theme.accent);
-        let (fill, foreground) = (theme.muted, theme.foreground);
-        div().flex().flex_wrap().gap_1().pt_1().pb_0p5().children(
+    fn reactions(
+        &self,
+        item: &TimelineItem,
+        message: &Message,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Der Rand trennt die Reaktion von der Bubble; auf Bildern in Grundfarbe.
+        let rim = self.backdrop_color(cx);
+        let fill = own_or(message.is_own, c.out, c.incoming);
+        div().mt(px(-6.)).mx_2().flex().flex_wrap().children(
             message
                 .reactions
                 .iter()
@@ -666,31 +767,31 @@ impl AppView {
                 .map(|(index, reaction)| {
                     let (key, emoji) = (item.key.clone(), reaction.key.clone());
                     div()
-                        .id(("reaction", index))
-                        .h(px(26.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .rounded_full()
-                        .border_1()
+                        .id(SharedString::from(format!("reaction-{}-{index}", item.key)))
+                        .role(Role::Button)
+                        .aria_label(format!("Reaktion {}, {}", reaction.key, reaction.count))
+                        .p_0p5()
+                        .rounded(px(14.))
+                        .bg(rim)
                         .cursor_pointer()
-                        .map(|chip| {
-                            if reaction.mine {
-                                chip.bg(primary.opacity(0.16))
-                                    .border_color(primary.opacity(0.7))
-                            } else {
-                                chip.bg(fill)
-                                    .border_color(border)
-                                    .hover(move |chip| chip.bg(hover))
-                            }
-                        })
-                        .child(div().text_size(TEXT_SMALL).child(reaction.key.clone()))
                         .child(
                             div()
-                                .text_size(TEXT_CAPTION)
+                                .h(px(24.))
+                                .px(px(9.))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .rounded(px(12.))
+                                .type_scale(TEXT_SMALL)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if reaction.mine { primary } else { foreground })
+                                .map(|chip| {
+                                    if reaction.mine {
+                                        chip.bg(c.primary).text_color(c.on_primary)
+                                    } else {
+                                        chip.bg(fill)
+                                    }
+                                })
+                                .child(reaction.key.clone())
                                 .child(reaction.count.to_string()),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -700,98 +801,185 @@ impl AppView {
         )
     }
 
-    /// Leiste, die beim Überfahren einer Nachricht rechts oben erscheint.
-    /// Sie bleibt innerhalb der Zeile, sonst verschwände sie beim Hinzeigen.
-    fn message_actions(
+    /// Werkzeuge neben der Bubble, sichtbar beim Überfahren der Zeile.
+    fn message_tools(
         &self,
         item: &TimelineItem,
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let picking = self.picking.as_deref() == Some(item.key.as_str());
-        let theme = cx.theme();
-        let bar = div()
-            .absolute()
-            .top(px(1.))
-            .right_2()
-            .flex()
-            .items_center()
-            .gap_0p5()
-            .p(px(1.))
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_sm()
-            .when(!picking, |bar| {
-                bar.invisible().group_hover("message", |bar| bar.visible())
-            });
-
-        if picking {
-            return Some(
-                bar.children(QUICK_REACTIONS.iter().enumerate().map(|(index, emoji)| {
-                    let key = item.key.clone();
-                    Button::new(("emoji", index))
-                        .ghost()
-                        .small()
-                        .label(*emoji)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_reaction(key.clone(), (*emoji).to_owned(), cx);
-                        }))
-                }))
-                .child(
-                    icon_button("close-picker", IconName::Close, "Schließen")
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.picking = None;
-                            cx.notify();
-                        })),
+        // Noch nicht gesendete Nachrichten haben keine Ereignis-ID.
+        if message.send_state != SendState::Sent || self.picking.is_some() {
+            return None;
+        }
+        let c = colors(cx);
+        // Schmale Fenster und Bilder: eine Fläche hält die Symbole lesbar.
+        let plate = self.has_image_backdrop();
+        let tool = |name: &str, symbol, label: &'static str, cx: &App| {
+            icon_button(
+                SharedString::from(format!("{name}-{}", item.key)),
+                symbol,
+                px(32.),
+                label,
+                cx,
+            )
+        };
+        let react_key = item.key.clone();
+        let reply = ReplyTarget {
+            key: item.key.clone(),
+            sender_name: message.sender_name.clone(),
+            body: message.body.clone(),
+            is_own: message.is_own,
+        };
+        let mut tools = vec![
+            tool("react", Glyph::React, "Reagieren", cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.picking = Some(react_key.clone());
+                    this.focus_view(window, cx);
+                },
+            )),
+            tool("reply", Glyph::Reply, "Antworten", cx).on_click(
+                cx.listener(move |this, _, window, cx| this.start_reply(reply.clone(), window, cx)),
+            ),
+        ];
+        if message.editable {
+            let (key, body) = (item.key.clone(), message.body.clone());
+            tools.push(
+                tool("edit", Glyph::Edit, "Bearbeiten", cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.start_edit(key.clone(), body.clone(), window, cx);
+                    },
+                )),
+            );
+        }
+        if let Some(attachment) = message.attachment.as_ref().filter(|a| {
+            // Dateien tragen den Knopf in der Bubble.
+            matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video)
+        }) {
+            let (key, name) = (item.key.clone(), attachment.filename.clone());
+            tools.push(
+                tool("save", Glyph::Download, "Speichern unter…", cx).on_click(
+                    cx.listener(move |this, _, _, cx| this.save_attachment(key.clone(), &name, cx)),
                 ),
             );
         }
-
-        // Noch nicht gesendete Nachrichten haben keine Ereignis-ID.
-        if message.send_state != SendState::Sent {
-            return None;
-        }
-        let react_key = item.key.clone();
-        let reply = (
-            item.key.clone(),
-            message.sender_name.clone(),
-            message.body.clone(),
-        );
-        let edit = message
-            .editable
-            .then(|| (item.key.clone(), message.body.clone()));
+        // Der Innenabstand schließt an die Bubble an, sonst flackert die Leiste.
         Some(
-            bar.child(
-                icon_button("react", IconName::FaceSlightlySmilingPlus, "Reagieren")
-                    .small()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.picking = Some(react_key.clone());
-                        cx.notify();
-                    })),
-            )
-            .child(
-                icon_button("reply", IconName::Reply, "Antworten")
-                    .small()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let (key, sender_name, body) = reply.clone();
-                        let target = ReplyTarget {
-                            key,
-                            sender_name,
-                            body,
-                        };
-                        this.start_reply(target, window, cx);
-                    })),
-            )
-            .children(edit.map(|(key, body)| {
-                icon_button("edit", IconName::Pencil, "Bearbeiten")
-                    .small()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_edit(key.clone(), body.clone(), window, cx);
-                    }))
-            })),
+            div()
+                .absolute()
+                .top(px(2.))
+                .map(|bar| {
+                    if message.is_own {
+                        bar.right(relative(1.))
+                    } else {
+                        bar.left(relative(1.))
+                    }
+                })
+                .px(px(6.))
+                .invisible()
+                .group_hover("message", |bar| bar.visible())
+                .child(
+                    div()
+                        .flex()
+                        .rounded(px(16.))
+                        .when(plate, |bar| bar.bg(c.chat))
+                        .children(tools),
+                ),
         )
     }
+
+    fn reaction_picker(
+        &self,
+        item: &TimelineItem,
+        own: bool,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Option<Deferred> {
+        if self.picking.as_deref() != Some(item.key.as_str()) {
+            return None;
+        }
+        let card = div()
+            .p_1()
+            .flex()
+            .rounded(px(24.))
+            .bg(c.panel)
+            .border_1()
+            .border_color(c.line)
+            .shadow(c.pop())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.picking = None;
+                cx.notify();
+            }))
+            .children(QUICK_REACTIONS.iter().enumerate().map(|(index, emoji)| {
+                let key = item.key.clone();
+                let hover = c.hover;
+                div()
+                    .id(("emoji", index))
+                    .role(Role::Button)
+                    .aria_label(format!("Mit {emoji} reagieren"))
+                    .size(px(38.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .font_weight(EMOJI_WEIGHT)
+                    .text_size(px(20.))
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    .child(*emoji)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_reaction(key.clone(), (*emoji).to_owned(), cx);
+                    }))
+            }));
+        // Bleibt auch bei der obersten Nachricht ganz im Fenster.
+        let corner = if own {
+            Anchor::BottomRight
+        } else {
+            Anchor::BottomLeft
+        };
+        Some(deferred(
+            div()
+                .absolute()
+                .top_0()
+                .map(|spot| if own { spot.right_0() } else { spot.left_0() })
+                .child(
+                    anchored()
+                        .anchor(corner)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        ))
+    }
+}
+
+fn own_or(own: bool, mine: Hsla, theirs: Hsla) -> Hsla {
+    if own { mine } else { theirs }
+}
+
+/// Zeit, „bearbeitet“ und Sendezustand.
+fn message_meta(message: &Message, color: Hsla, c: &Colors) -> Div {
+    let failed = message.send_state == SendState::Failed;
+    let prefix = if failed {
+        "Nicht gesendet · "
+    } else if message.edited {
+        "bearbeitet · "
+    } else {
+        ""
+    };
+    let state = message.is_own.then_some(match message.send_state {
+        SendState::Sent => Glyph::Check,
+        SendState::Pending => Glyph::Clock,
+        SendState::Failed => Glyph::Warn,
+    });
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .type_scale(TEXT_CAPTION)
+        .whitespace_nowrap()
+        .text_color(if failed { c.danger } else { color })
+        .child(format!("{prefix}{}", format::time(message.timestamp_ms)))
+        .children(state.map(|state| glyph(state, px(14.))))
 }

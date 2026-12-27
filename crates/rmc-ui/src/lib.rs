@@ -2,6 +2,7 @@
 
 mod app;
 mod attachments;
+mod background;
 mod crypto;
 pub mod demo;
 mod format;
@@ -14,6 +15,7 @@ mod settings;
 mod spaces;
 pub mod state;
 mod theme;
+mod themes;
 mod timeline;
 mod widgets;
 

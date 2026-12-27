@@ -2,15 +2,13 @@
 
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 use rmc_core::{Attachment, AttachmentKind, Command};
 
 use crate::{
     app::AppView,
-    theme::{TEXT_CAPTION, TEXT_LABEL},
-    widgets::icon_button,
+    theme::{Colors, Glyph},
+    widgets::{glyph, icon_button},
 };
 
 /// Höchstzahl gehaltener Vorschaubilder.
@@ -154,112 +152,102 @@ impl AppView {
         });
     }
 
-    pub(crate) fn render_attachment(
+    /// Vorschaubild in fester Größe.
+    pub(crate) fn render_picture(&self, key: &str, attachment: &Attachment, c: &Colors) -> Div {
+        let icon = match attachment.kind {
+            AttachmentKind::Video => Glyph::Video,
+            _ => Glyph::Image,
+        };
+        let (width, height) = preview_size(attachment.width, attachment.height);
+        let image = self
+            .open
+            .active()
+            .and_then(|room_id| self.thumbnails.get(room_id, key))
+            .and_then(|t| t.image.clone());
+        let radius = px(14.);
+        let frame = div()
+            .w(px(width))
+            .max_w_full()
+            .h(px(height))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(c.field)
+            .text_color(c.muted);
+        match image {
+            Some(image) => frame.child(
+                img(image)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(radius),
+            ),
+            None => frame.child(glyph(icon, px(24.))),
+        }
+    }
+
+    /// Datei mit Symbol, Name, Angaben und Speichern-Knopf.
+    pub(crate) fn render_file(
         &self,
         key: &str,
         attachment: &Attachment,
+        own: bool,
+        c: &Colors,
         cx: &mut Context<Self>,
+        details: impl FnOnce(String) -> Div,
     ) -> Div {
-        let theme = cx.theme();
-        let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius);
-        let (icon, kind, previewable) = match attachment.kind {
-            AttachmentKind::Image => (IconName::Image, "Bild", true),
-            AttachmentKind::Video => (IconName::Film, "Video", true),
-            AttachmentKind::Audio => (IconName::Music, "Audio", false),
-            AttachmentKind::File => (IconName::FileText, "Datei", false),
+        let (icon, kind) = match attachment.kind {
+            AttachmentKind::Audio => (Glyph::Audio, "Audio"),
+            _ => (Glyph::File, "Datei"),
         };
-        let preview = previewable.then(|| {
-            let (width, height) = preview_size(attachment.width, attachment.height);
-            let image = self
-                .open
-                .active()
-                .and_then(|room_id| self.thumbnails.get(room_id, key))
-                .and_then(|t| t.image.clone());
-            let frame = div()
-                .w(px(width))
-                .max_w_full()
-                .h(px(height))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius)
-                .overflow_hidden()
-                .bg(theme.muted);
-            match image {
-                Some(image) => frame.child(img(image).size_full().rounded(radius)),
-                None => frame.child(Icon::new(icon).with_size(px(24.)).text_color(muted)),
-            }
-        });
-        let details = match attachment.size {
-            Some(size) => format!("{kind} · {}", file_size(size)),
-            None => kind.to_owned(),
-        };
+        let size = attachment.size.map_or_else(|| kind.to_owned(), file_size);
         let (save_key, name) = (key.to_owned(), attachment.filename.clone());
-
         div()
+            .max_w_full()
             .flex()
-            .flex_col()
-            .items_start()
-            .gap_1p5()
-            .py_1()
-            .children(preview)
+            .items_center()
+            .gap(px(10.))
             .child(
                 div()
-                    .w(px(320.))
-                    .max_w_full()
+                    .flex_none()
+                    .size(px(40.))
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .p_2()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(border)
-                    .bg(theme.popover)
+                    .justify_center()
+                    .rounded(px(10.))
+                    .bg(if own { c.quote_out } else { c.field })
+                    .child(glyph(icon, px(20.))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pr_2()
                     .child(
                         div()
-                            .flex_none()
-                            .size(px(36.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .bg(theme.primary.opacity(0.14))
-                            .child(Icon::new(icon).with_size(px(18.)).text_color(theme.primary)),
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(attachment.filename.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(TEXT_LABEL)
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(attachment.filename.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(TEXT_CAPTION)
-                                    .line_height(px(16.))
-                                    .text_color(muted)
-                                    .child(details),
-                            ),
-                    )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("save-{key}")),
-                            IconName::Download,
-                            "Speichern unter…",
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.save_attachment(save_key.clone(), &name, cx);
-                        })),
-                    ),
+                    .child(details(size)),
+            )
+            .child(
+                icon_button(
+                    SharedString::from(format!("save-{key}")),
+                    Glyph::Download,
+                    px(36.),
+                    "Speichern unter…",
+                    cx,
+                )
+                .text_color(c.text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.save_attachment(save_key.clone(), &name, cx);
+                })),
             )
     }
 
-    fn save_attachment(&mut self, key: String, filename: &str, cx: &mut Context<Self>) {
+    pub(crate) fn save_attachment(&mut self, key: String, filename: &str, cx: &mut Context<Self>) {
         let Some(room_id) = self.open.active().map(str::to_owned) else {
             return;
         };

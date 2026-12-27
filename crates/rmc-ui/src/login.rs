@@ -1,42 +1,79 @@
 //! Anmeldemaske.
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
+    Disableable as _, Sizable as _,
+    input::{Input, InputState},
 };
-use gpui_kit::*;
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use rmc_core::{Command, SessionState};
 
 use crate::{
     app::AppView,
-    theme::{TEXT_DISPLAY, TEXT_LABEL, TEXT_SMALL},
-    widgets::emblem,
+    theme::{Colors, Glyph, RADIUS, TEXT_BODY, TEXT_DISPLAY, TEXT_SMALL, TypeScale as _, colors},
+    widgets::{Look, pill},
 };
 
-/// Beschriftetes Eingabefeld mit Symbol.
-fn field(label: &'static str, icon: IconName, input: Input, cx: &App) -> Div {
+/// Zeichen der App: zwei versetzte Sprechblasen, je Farbe eine Ebene.
+fn logo(c: &Colors) -> Div {
+    let layer = |part: Glyph, color: Hsla| {
+        svg()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(56.))
+            .h(px(42.))
+            .path(part.path())
+            .text_color(color)
+    };
+    div()
+        .relative()
+        .w(px(56.))
+        .h(px(42.))
+        .child(layer(Glyph::LogoBack, c.text))
+        .child(layer(Glyph::LogoEdge, c.chat))
+        .child(layer(Glyph::LogoFront, c.signal))
+}
+
+/// Beschriftetes Eingabefeld, auch in Dialogen.
+pub(crate) fn form_field(
+    label: &'static str,
+    state: &Entity<InputState>,
+    masked: bool,
+    disabled: bool,
+    invalid: bool,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let c = colors(cx);
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .flex()
         .flex_col()
         .gap_1p5()
         .child(
             div()
-                .text_size(TEXT_SMALL)
-                .line_height(px(18.))
-                .font_weight(FontWeight::MEDIUM)
+                .type_scale(TEXT_SMALL)
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(label),
         )
         .child(
-            input
-                .large()
-                .text_size(TEXT_LABEL)
-                .bg(cx.theme().background)
-                .prefix(
-                    Icon::new(icon)
-                        .with_size(px(16.))
-                        .text_color(cx.theme().muted_foreground),
+            div()
+                .h(px(46.))
+                .flex()
+                .items_center()
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(if invalid { c.danger } else { c.edge })
+                .bg(c.panel)
+                .when(focused, |field| field.shadow(c.focus_ring()))
+                .child(
+                    Input::new(state)
+                        .large()
+                        .appearance(false)
+                        .px(px(14.))
+                        .text_size(TEXT_BODY.0)
+                        .when(masked, Input::mask_toggle)
+                        .disabled(disabled),
                 ),
         )
 }
@@ -44,131 +81,128 @@ fn field(label: &'static str, icon: IconName, input: Input, cx: &App) -> Div {
 impl AppView {
     pub(crate) fn render_login(
         &mut self,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let busy = self.session == SessionState::LoggingIn;
-        let theme = cx.theme();
+        let c = colors(cx);
+        let missing =
+            |state: &Entity<InputState>| self.login_incomplete && state.read(cx).value().is_empty();
         let error = self.error.clone().map(|message| {
+            // Fehlertexte des Kerns können lang sein.
             div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(theme.radius)
-                .bg(theme.danger.opacity(0.12))
-                .text_size(TEXT_SMALL)
-                .line_height(px(20.))
-                .child(
-                    Icon::new(IconName::CircleAlert)
-                        .with_size(px(16.))
-                        .text_color(theme.danger)
-                        .mt(px(2.)),
-                )
-                // Fehlertexte des Kerns können lang sein.
-                .child(
-                    div()
-                        .id("login-error")
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(px(100.))
-                        .overflow_y_scroll()
-                        .child(message),
-                )
+                .id("login-error")
+                .max_h(px(100.))
+                .overflow_y_scroll()
+                .type_scale(TEXT_SMALL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.danger)
+                .child(message)
         });
-        let card = div()
-            .w(px(400.))
+        let submit = pill(
+            "login",
+            if busy {
+                "Anmeldung läuft…"
+            } else {
+                "Anmelden"
+            },
+            Look::Primary,
+            px(44.),
+            cx,
+        )
+        .w_full();
+        let submit = if busy {
+            submit.bg(c.active).text_color(c.muted).disabled(true)
+        } else {
+            submit.on_click(cx.listener(|this, _, window, cx| this.login(window, cx)))
+        };
+        let form = div()
+            .w(px(320.))
             .flex()
             .flex_col()
             .gap_4()
-            .p_8()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
+            .child(logo(&c))
             .child(
                 div()
-                    .pb_2()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(emblem(IconName::MessagesSquare, px(52.), cx))
+                    .mt_1()
+                    .mb_2()
                     .child(
                         div()
-                            .mt_4()
-                            .text_size(TEXT_DISPLAY)
-                            .line_height(px(30.))
+                            .type_scale(TEXT_DISPLAY)
                             .font_weight(FontWeight::BOLD)
                             .child("Anmelden"),
                     )
                     .child(
                         div()
-                            .mt_1()
-                            .text_size(TEXT_LABEL)
-                            .text_color(theme.muted_foreground)
-                            .child("Mit deinem Matrix-Konto"),
+                            .mt_0p5()
+                            .text_color(c.muted)
+                            .child("Mit dem Konto auf deinem Matrix-Server"),
                     ),
             )
-            .children(error)
-            .child(field(
+            .child(form_field(
                 "Server",
-                IconName::Server,
-                Input::new(&self.homeserver).disabled(busy),
+                &self.homeserver,
+                false,
+                busy,
+                missing(&self.homeserver),
+                window,
                 cx,
             ))
-            .child(field(
+            .child(form_field(
                 "Benutzername",
-                IconName::User,
-                Input::new(&self.username).disabled(busy),
+                &self.username,
+                false,
+                busy,
+                missing(&self.username),
+                window,
                 cx,
             ))
-            .child(field(
+            .child(form_field(
                 "Passwort",
-                IconName::Lock,
-                Input::new(&self.password).mask_toggle().disabled(busy),
+                &self.password,
+                true,
+                busy,
+                missing(&self.password),
+                window,
                 cx,
             ))
-            .child(
-                Button::new("login")
-                    .primary()
-                    .large()
-                    .h(px(44.))
-                    .mt_2()
-                    .label(if busy {
-                        "Anmeldung läuft…"
-                    } else {
-                        "Anmelden"
-                    })
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.login(window, cx))),
-            )
-            // Etwa wenn der Server beim Start nicht erreichbar war.
-            .child(
-                Button::new("restore")
-                    .ghost()
-                    .label("Gespeicherte Sitzung laden")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        (this.send)(Command::RestoreSession);
-                        cx.notify();
-                    })),
-            );
-        // Bei niedrigen Fenstern muss die Maske scrollen können.
-        div()
-            .id("login")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.sidebar)
+            .children(error)
             .child(
                 div()
-                    .min_h_full()
+                    .mt_2()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .child(card),
-            )
+                    .flex_col()
+                    .gap_1p5()
+                    .child(submit)
+                    // Etwa wenn der Server beim Start nicht erreichbar war.
+                    .child(
+                        pill(
+                            "restore",
+                            "Gespeicherte Sitzung laden",
+                            Look::Quiet,
+                            px(44.),
+                            cx,
+                        )
+                        .w_full()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            this.login_incomplete = false;
+                            (this.send)(Command::RestoreSession);
+                            cx.notify();
+                        })),
+                    ),
+            );
+        // Bei niedrigen Fenstern muss die Maske scrollen können.
+        div().id("login").size_full().overflow_y_scroll().child(
+            div()
+                .min_h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_5()
+                .py_6()
+                .child(form),
+        )
     }
 }

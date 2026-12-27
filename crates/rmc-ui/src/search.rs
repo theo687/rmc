@@ -1,20 +1,17 @@
-//! Suche in Nachrichten.
+//! Suche in Nachrichten, im Hauptbereich.
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
-};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use rmc_core::{Command, SearchHit};
 
 use crate::{
     app::AppView,
     format,
-    theme::{HEADER_HEIGHT, TEXT_CAPTION, TEXT_LABEL, TEXT_SMALL},
-    timeline::CONTENT_WIDTH,
-    widgets::{Shape, avatar, icon_button, placeholder},
+    rooms::search_field,
+    theme::{
+        Colors, Glyph, HEADER_HEIGHT, RADIUS, TEXT_CAPTION, TEXT_SMALL, TypeScale as _, colors,
+    },
+    widgets::{Shape, avatar, choice, edge_fade, icon_button},
 };
 
 pub(crate) struct MessageSearch {
@@ -33,6 +30,8 @@ impl AppView {
     pub(crate) fn submit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
         if !query.is_empty() {
+            self.side_open = false;
+            self.show_settings = false;
             self.search
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.message_query.update(cx, |input, cx| {
@@ -45,6 +44,7 @@ impl AppView {
 
     /// Öffnet die leere Suche für den offenen Raum.
     pub(crate) fn open_room_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings = false;
         self.message_search = Some(MessageSearch {
             query: String::new(),
             room_id: self.open.active().map(str::to_owned),
@@ -120,171 +120,167 @@ impl AppView {
             .map_or_else(|| room_id.to_owned(), |room| room.name.clone())
     }
 
-    /// Umschalter zwischen dem offenen Raum und allen Räumen.
-    fn scope_switch(&self, search: &MessageSearch, cx: &mut Context<Self>) -> Option<Div> {
-        let room_id = search
+    /// Umschalter zwischen allen Räumen und dem offenen Raum.
+    fn scope_switch(&self, search: &MessageSearch, cx: &mut Context<Self>) -> Div {
+        let in_room = search.room_id.is_some();
+        let room = search
             .room_id
             .clone()
-            .or_else(|| self.open.active().map(str::to_owned))?;
-        let in_room = search.room_id.is_some();
-        let name = self.room_name(&room_id);
-        Some(
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    Button::new("scope-room")
-                        .ghost()
-                        .small()
-                        .max_w(px(260.))
-                        .label(format!("Nur in {name}"))
-                        .selected(in_room)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.search_scope(Some(room_id.clone()), cx);
-                        })),
-                )
-                .child(
-                    Button::new("scope-all")
-                        .ghost()
-                        .small()
-                        .label("Alle Räume")
-                        .selected(!in_room)
-                        .on_click(cx.listener(|this, _, _, cx| this.search_scope(None, cx))),
-                ),
-        )
+            .or_else(|| self.open.active().map(str::to_owned));
+        div()
+            .min_w_0()
+            .flex()
+            .gap_0p5()
+            .child(
+                choice("scope-all", "Alle Räume", !in_room, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.search_scope(None, cx))),
+            )
+            .children(room.map(|room_id| {
+                let label = format!("Nur in {}", self.room_name(&room_id));
+                choice("scope-room", label, in_room, cx)
+                    .max_w(px(300.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.search_scope(Some(room_id.clone()), cx);
+                    }))
+            }))
     }
 
-    pub(crate) fn render_search(&self, search: &MessageSearch, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let header = div()
-            .flex_none()
-            .h(HEADER_HEIGHT)
-            .px_4()
-            .flex()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.message_query).cleanable(true).prefix(
-                        Icon::new(IconName::Search)
-                            .with_size(px(16.))
-                            .text_color(muted),
-                    ),
-                ),
-            )
-            .child(
-                icon_button("close-search", IconName::Close, "Suche schließen (Esc)").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.message_search = None;
-                        cx.notify();
-                    }),
-                ),
-            );
+    /// Erklärung unter den Treffern.
+    fn search_hint(&self, search: &MessageSearch) -> Option<String> {
+        const LIMITS: &str =
+            "In verschlüsselten Räumen findest du nur, was auf diesem Gerät schon geladen ist.";
+        match &search.hits {
+            None if search.query.is_empty() => {
+                Some("Gib ein Wort ein und drücke Enter.".to_owned())
+            }
+            None => None,
+            Some(hits) if hits.is_empty() => Some(format!(
+                "Keine Nachricht enthält „{}“. {LIMITS}",
+                search.query
+            )),
+            Some(_) => search.incomplete.then(|| LIMITS.to_owned()),
+        }
+    }
 
+    pub(crate) fn render_search(
+        &self,
+        search: &MessageSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = colors(cx);
+        let focused = self
+            .message_query
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let status = match &search.hits {
             Some(hits) if hits.len() == 1 => "1 Treffer".to_owned(),
             Some(hits) => format!("{} Treffer", hits.len()),
             None if search.query.is_empty() => String::new(),
             None => "Suche läuft…".to_owned(),
         };
-        let bar = div()
-            .flex_none()
-            .px_4()
-            .py_2()
+        let rows: Vec<_> = search
+            .hits
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, hit)| self.render_hit(index, hit, search, &c, cx))
+            .collect();
+        let note = self.search_hint(search).map(|text| {
+            div()
+                .mx_3()
+                .my_1p5()
+                .type_scale(TEXT_SMALL)
+                .text_color(c.muted)
+                .child(text)
+        });
+
+        div()
+            .size_full()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .children(self.scope_switch(search, cx))
+            .flex_col()
             .child(
                 div()
                     .flex_none()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child(status),
-            );
-        let incomplete = search.incomplete.then(|| {
-            div()
-                .flex_none()
-                .mx_4()
-                .mb_2()
-                .px_3()
-                .py_2()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().muted)
-                .text_size(TEXT_SMALL)
-                .line_height(px(18.))
-                .text_color(muted)
-                .child(
-                    "Verschlüsselte Räume werden nur in den bereits geladenen Nachrichten durchsucht.",
-                )
-        });
-
-        let results = match &search.hits {
-            Some(hits) if hits.is_empty() => centered(placeholder(
-                IconName::SearchX,
-                "Keine Treffer",
-                format!("Zu „{}“ wurde nichts gefunden.", search.query),
-                cx,
-            )),
-            Some(hits) => {
-                let rows: Vec<_> = hits
-                    .iter()
-                    .enumerate()
-                    .map(|(index, hit)| self.render_hit(index, hit, &search.query, cx))
-                    .collect();
+                    .h(HEADER_HEIGHT)
+                    .pl_5()
+                    .pr_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        search_field(&self.message_query, focused, &c)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        icon_button(
+                            "close-search",
+                            Glyph::Close,
+                            px(44.),
+                            "Suche schließen (Esc)",
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+                    ),
+            )
+            .child(
                 div()
-                    .id("search-results")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pb_4()
-                    .child(div().max_w(CONTENT_WIDTH).flex().flex_col().children(rows))
-            }
-            None if search.query.is_empty() => centered(placeholder(
-                IconName::Search,
-                "Wonach suchst du?",
-                "Gib einen Begriff ein und drücke Enter.",
-                cx,
-            )),
-            None => centered(div()),
-        };
-
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.message_search = None;
-                    cx.notify();
-                }
-            }))
-            .child(header)
-            .child(bar)
-            .children(incomplete)
-            .child(results)
+                    .relative()
+                    .child(
+                        div().size_full().overflow_y_scrollbar().child(
+                            div().w_full().flex().justify_center().child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(720.))
+                                    .px_5()
+                                    .pt(px(14.))
+                                    .pb_6()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(self.scope_switch(search, cx))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .px_3()
+                                                    .type_scale(TEXT_SMALL)
+                                                    .text_color(c.muted)
+                                                    .child(status),
+                                            ),
+                                    )
+                                    .child(div().flex().flex_col().children(rows))
+                                    .children(note),
+                            ),
+                        ),
+                    )
+                    .child(edge_fade(c.chat, px(14.), true)),
+            )
     }
 
     fn render_hit(
         &self,
         index: usize,
         hit: &SearchHit,
-        query: &str,
+        search: &MessageSearch,
+        c: &Colors,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.accent);
+        let hover = c.hover;
         let mark = HighlightStyle {
-            background_color: Some(theme.primary.opacity(0.28)),
+            background_color: Some(c.quote_out),
             ..Default::default()
         };
-        let marks: Vec<_> = format::matches(&hit.body, query)
+        let marks: Vec<_> = format::matches(&hit.body, &search.query)
             .into_iter()
             .map(|range| (range, mark))
             .collect();
@@ -292,13 +288,13 @@ impl AppView {
         div()
             .id(("hit", index))
             .flex_none()
+            .p_3()
             .flex()
             .gap_3()
-            .p_3()
-            .rounded(theme.radius)
+            .rounded(RADIUS)
             .cursor_pointer()
             .hover(move |row| row.bg(hover))
-            // Ohne Nutzer-ID keine Farbe, sie wäre anders als in der Timeline.
+            // Ohne Nutzer-ID keine Farbe, sie wäre anders als in der Unterhaltung.
             .child(
                 avatar(
                     &hit.sender_name,
@@ -307,8 +303,8 @@ impl AppView {
                     Shape::Person,
                     cx,
                 )
-                .bg(theme.muted)
-                .text_color(muted),
+                .bg(c.active)
+                .text_color(c.muted),
             )
             .child(
                 div()
@@ -318,12 +314,14 @@ impl AppView {
                         div()
                             .flex()
                             .items_baseline()
-                            .gap_2()
+                            .gap_1()
+                            .type_scale(TEXT_SMALL)
+                            .text_color(c.muted)
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(TEXT_LABEL)
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c.text)
                                     .child(hit.sender_name.clone()),
                             )
                             .child(
@@ -331,51 +329,22 @@ impl AppView {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(TEXT_SMALL)
-                                    .text_color(muted)
-                                    .when(self.shows_room_names(), |room| {
+                                    // In einem Raum wäre sein Name überall gleich.
+                                    .when(search.room_id.is_none(), |room| {
                                         room.child(format!("in {}", self.room_name(&hit.room_id)))
                                     }),
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(TEXT_CAPTION)
-                                    .text_color(muted)
-                                    .child(format!(
-                                        "{}, {}",
-                                        format::day(hit.timestamp_ms),
-                                        format::time(hit.timestamp_ms)
-                                    )),
-                            ),
+                            .child(div().flex_none().type_scale(TEXT_CAPTION).child(format!(
+                                "{}, {}",
+                                format::day(hit.timestamp_ms),
+                                format::time(hit.timestamp_ms)
+                            ))),
                     )
-                    // Reiner Text wie in der Timeline.
-                    .child(
-                        div()
-                            .text_size(TEXT_LABEL)
-                            .child(StyledText::new(hit.body.clone()).with_highlights(marks)),
-                    ),
+                    // Reiner Text, nie als Markdown oder HTML gedeutet.
+                    .child(StyledText::new(hit.body.clone()).with_highlights(marks)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_room(room_id.clone(), window, cx);
             }))
     }
-
-    /// Bei der Suche in einem Raum wäre sein Name in jeder Zeile gleich.
-    fn shows_room_names(&self) -> bool {
-        self.message_search
-            .as_ref()
-            .is_some_and(|search| search.room_id.is_none())
-    }
-}
-
-fn centered(content: Div) -> Stateful<Div> {
-    div()
-        .id("search-empty")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(content)
 }

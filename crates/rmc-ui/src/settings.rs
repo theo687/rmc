@@ -1,27 +1,64 @@
-//! Einstellungen: Speicherung und Dialog.
+//! Einstellungen: Speicherung und Ansicht im Hauptbereich.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, path::PathBuf};
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
-    button::{Button, ButtonVariants as _},
-    switch::Switch,
-};
+use gpui_kit::component::{button::Button, scroll::ScrollableElement as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{Command, RecoveryState, SessionState};
+use rmc_core::{RecoveryState, SessionState, SyncState};
 
 use crate::{
     app::AppView,
+    background::{self, Background, PATTERNS, SOLIDS},
+    crypto::CryptoPrompt,
     format,
-    theme::{TEXT_LABEL, TEXT_SMALL, TEXT_TITLE},
-    widgets::{Shape, avatar, dialog_card, group_label, icon_button},
+    theme::{
+        self, Colors, Glyph, HEADER_HEIGHT, RADIUS, TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL,
+        TypeScale as _, colors,
+    },
+    themes::{self, THEMES, ThemeDef},
+    widgets::{Look, Shape, avatar, edge_fade, glyph, icon_button, pill},
 };
 
-/// Einstellungen der Oberfläche, gespeichert als `name=wert` je Zeile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Appearance {
+    Light,
+    Dark,
+    System,
+}
+
+impl Appearance {
+    const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::System];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Hell",
+            Self::Dark => "Dunkel",
+            Self::System => "System",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Light => "hell",
+            Self::Dark => "dunkel",
+            Self::System => "system",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.id() == text)
+    }
+}
+
+/// Einstellungen der Oberfläche, gespeichert als `name=wert` je Zeile.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
-    pub dark: bool,
+    pub appearance: Appearance,
+    /// `ThemeDef::id` des Farbschemas.
+    pub theme: &'static str,
+    pub background: Background,
+    /// Zuletzt gewählte Bilddatei; bleibt erhalten, wenn etwas anderes gewählt ist.
+    pub background_image: Option<PathBuf>,
     pub notifications: bool,
     /// Absender und Text in Benachrichtigungen anzeigen.
     pub preview: bool,
@@ -30,7 +67,10 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            dark: true,
+            appearance: Appearance::System,
+            theme: THEMES[0].id,
+            background: Background::Plain,
+            background_image: None,
             notifications: true,
             preview: true,
         }
@@ -45,61 +85,127 @@ impl Settings {
 
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut appearance = None;
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
-            let Ok(value) = value.trim().parse() else {
-                continue;
-            };
+            let trimmed = value.trim();
+            let flag = trimmed.parse::<bool>().ok();
             match name.trim() {
-                "dark" => settings.dark = value,
-                "notifications" => settings.notifications = value,
-                "preview" => settings.preview = value,
+                "appearance" => appearance = Appearance::parse(trimmed).or(appearance),
+                // Ältere Dateien kennen nur hell und dunkel.
+                "dark" => {
+                    if let Some(dark) = flag {
+                        settings.appearance = if dark {
+                            Appearance::Dark
+                        } else {
+                            Appearance::Light
+                        };
+                    }
+                }
+                "theme" => settings.theme = themes::find(trimmed).id,
+                "background" => {
+                    settings.background = Background::parse(trimmed).unwrap_or(settings.background);
+                }
+                // Dateinamen dürfen am Rand Leerzeichen haben.
+                "background_image" if !value.is_empty() => {
+                    settings.background_image = Some(value.into());
+                }
+                "notifications" => settings.notifications = flag.unwrap_or(settings.notifications),
+                "preview" => settings.preview = flag.unwrap_or(settings.preview),
                 _ => {}
             }
+        }
+        if let Some(appearance) = appearance {
+            settings.appearance = appearance;
         }
         settings
     }
 
-    fn serialize(self) -> String {
-        format!(
-            "dark={}\nnotifications={}\npreview={}\n",
-            self.dark, self.notifications, self.preview
-        )
+    fn serialize(&self) -> String {
+        let mut text = format!(
+            "appearance={}\ntheme={}\nbackground={}\nnotifications={}\npreview={}\n",
+            self.appearance.id(),
+            self.theme,
+            self.background.serialize(),
+            self.notifications,
+            self.preview
+        );
+        // Ein Pfad mit Zeilenumbruch könnte sonst weitere Zeilen einschleusen.
+        if let Some(path) = self.background_image.as_deref().and_then(Path::to_str)
+            && !path.contains(['\n', '\r'])
+        {
+            text.push_str(&format!("background_image={path}\n"));
+        }
+        text
     }
 
-    pub fn save(self, path: &Path) -> std::io::Result<()> {
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(directory) = path.parent() {
             fs::create_dir_all(directory)?;
         }
         fs::write(path, self.serialize())
     }
 
-    pub fn theme(self) -> ThemeMode {
-        if self.dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
+    pub fn is_dark(&self, system: WindowAppearance) -> bool {
+        match self.appearance {
+            Appearance::Light => false,
+            Appearance::Dark => true,
+            Appearance::System => matches!(
+                system,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
         }
     }
 }
 
 impl AppView {
-    /// Übernimmt geänderte Einstellungen und speichert sie.
-    pub(crate) fn change_settings(
-        &mut self,
-        settings: Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if settings.dark != self.settings.dark {
-            Theme::change(settings.theme(), Some(window), cx);
+    /// Übernimmt geänderte Einstellungen sofort und speichert sie.
+    pub(crate) fn change_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.settings, settings);
+        let system = self.system_appearance;
+        if (old.theme, old.is_dark(system)) != (self.settings.theme, self.settings.is_dark(system))
+        {
+            theme::apply(self.settings.theme, self.settings.is_dark(system), cx);
         }
-        self.settings = settings;
+        if (old.background, &old.background_image)
+            != (self.settings.background, &self.settings.background_image)
+        {
+            self.reload_backdrop(cx);
+        }
         if let Some(path) = &self.settings_path
-            && let Err(error) = settings.save(path)
+            && let Err(error) = self.settings.save(path)
         {
             self.error = Some(format!("Einstellungen nicht gespeichert: {error}").into());
         }
         cx.notify();
+    }
+
+    fn edit_settings(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let mut settings = self.settings.clone();
+        edit(&mut settings);
+        self.change_settings(settings, cx);
+    }
+
+    /// Das Betriebssystem hat zwischen hell und dunkel gewechselt.
+    pub(crate) fn system_appearance_changed(
+        &mut self,
+        appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.settings.is_dark(self.system_appearance);
+        self.system_appearance = appearance;
+        let dark = self.settings.is_dark(appearance);
+        if dark != before {
+            theme::apply(self.settings.theme, dark, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings = true;
+        self.side_open = false;
+        self.room_menu = false;
+        // Damit Esc in der Ansicht ankommt.
+        self.focus_view(window, cx);
     }
 
     fn setting_switch(
@@ -108,173 +214,255 @@ impl AppView {
         title: &'static str,
         text: &'static str,
         checked: bool,
-        apply: fn(&mut Settings, bool),
+        flip: fn(&mut Settings),
         cx: &mut Context<Self>,
-    ) -> Div {
-        let view = cx.entity();
-        let switch = Switch::new(id)
-            .checked(checked)
-            .accessibility_label(title)
-            .on_click(move |value, window, cx| {
-                view.update(cx, |this, cx| {
-                    let mut settings = this.settings;
-                    apply(&mut settings, *value);
-                    this.change_settings(settings, window, cx);
-                });
-            });
-        setting_row(title, text, cx).child(switch)
+    ) -> Stateful<Div> {
+        let c = colors(cx);
+        let knob = div()
+            .flex_none()
+            .w(px(44.))
+            .h(px(26.))
+            .p(px(3.))
+            .flex()
+            .rounded(px(13.))
+            .bg(if checked { c.primary } else { c.edge })
+            .when(checked, |track| track.justify_end())
+            .child(div().size(px(20.)).rounded_full().bg(c.panel));
+        setting_row(title, text, &c)
+            .child(knob)
+            .id(id)
+            .role(Role::Switch)
+            .aria_label(title)
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .tab_index(0)
+            .focus_visible(|row| row.border_color(c.text))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.edit_settings(flip, cx)))
     }
 
-    /// Auswahl zwischen hellem und dunklem Design.
-    fn theme_choice(&self, cx: &mut Context<Self>) -> Div {
-        let option = |label: &'static str, icon: IconName, dark: bool, cx: &mut Context<Self>| {
-            let selected = self.settings.dark == dark;
-            let theme = cx.theme();
-            let hover = theme.accent;
-            div()
-                .id(label)
-                .flex_1()
-                .h(px(40.))
+    fn appearance_row(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(div().flex_1().min_w_0().child("Darstellung"))
+            .child(
+                div()
+                    .flex()
+                    .p(px(3.))
+                    .rounded(px(20.))
+                    .bg(c.active)
+                    .children(Appearance::ALL.map(|choice| {
+                        let selected = self.settings.appearance == choice;
+                        div()
+                            .id(choice.id())
+                            .role(Role::RadioButton)
+                            .aria_label(choice.label())
+                            .aria_selected(selected)
+                            .tab_index(0)
+                            .h(px(34.))
+                            .px(px(18.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(17.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus_visible(|choice| choice.border_color(c.text))
+                            .type_scale(TEXT_SMALL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .map(|choice| {
+                                if selected {
+                                    choice.bg(c.panel).text_color(c.text)
+                                } else {
+                                    choice.text_color(c.muted)
+                                }
+                            })
+                            .child(choice.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit_settings(|s| s.appearance = choice, cx);
+                            }))
+                    })),
+            )
+    }
+
+    fn theme_tiles(&self, cx: &mut Context<Self>) -> Div {
+        let dark = colors(cx).dark;
+        tile_grid().children(THEMES.iter().map(|theme| {
+            let selected = self.settings.theme == theme.id;
+            tile(
+                ElementId::Name(format!("theme-{}", theme.id).into()),
+                theme.name,
+                selected,
+                theme_sample(theme, dark),
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.edit_settings(|s| s.theme = theme.id, cx);
+            }))
+        }))
+    }
+
+    fn background_tiles(&self, cx: &mut Context<Self>) -> Div {
+        let mut choices = vec![(Background::Plain, "Standard")];
+        choices.extend(SOLIDS.iter().map(|s| (Background::Solid(s.id), s.name)));
+        choices.extend(PATTERNS.iter().map(|p| (Background::Pattern(p.id), p.name)));
+        let mut grid = tile_grid();
+        for (choice, name) in choices {
+            grid = grid.child(
+                tile(
+                    ElementId::Name(format!("background-{}", choice.serialize()).into()),
+                    name,
+                    self.settings.background == choice,
+                    background::preview(choice, None, cx),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit_settings(|s| s.background = choice, cx);
+                })),
+            );
+        }
+        let image = self.backdrop.image.clone();
+        let empty = image.is_none();
+        let sample = background::preview(Background::Image, image, cx).when(empty, |sample| {
+            sample
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .rounded(theme.radius)
-                .border_1()
-                .text_size(TEXT_LABEL)
-                .cursor_pointer()
-                .map(|card| {
-                    if selected {
-                        card.border_color(theme.primary)
-                            .bg(theme.primary.opacity(0.12))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    } else {
-                        card.border_color(theme.border)
-                            .hover(move |card| card.bg(hover))
-                    }
-                })
-                .child(Icon::new(icon).with_size(px(16.)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let settings = Settings {
-                        dark,
-                        ..this.settings
-                    };
-                    this.change_settings(settings, window, cx);
-                }))
+                .text_color(colors(cx).muted)
+                .child(glyph(Glyph::Image, px(20.)))
+        });
+        grid.child(
+            tile(
+                "background-image",
+                "Eigenes Bild",
+                self.settings.background == Background::Image,
+                sample,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                // Erst das zuletzt genutzte Bild, ein weiterer Klick wählt ein neues.
+                if this.settings.background != Background::Image
+                    && this.settings.background_image.is_some()
+                {
+                    this.edit_settings(|s| s.background = Background::Image, cx);
+                } else {
+                    this.pick_backdrop(cx);
+                }
+            })),
+        )
+    }
+
+    /// Datei und Fehler des eigenen Bildes.
+    fn background_status(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.settings.background != Background::Image {
+            return None;
+        }
+        let c = colors(cx);
+        let name = self
+            .settings
+            .background_image
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (text, color) = match &self.backdrop.error {
+            Some(error) => (format!("{error} Bis dahin gilt der Standard."), c.danger),
+            None => (name, c.muted),
         };
-        div()
-            .flex()
-            .gap_2()
-            .child(option("Hell", IconName::Sun, false, cx))
-            .child(option("Dunkel", IconName::Moon, true, cx))
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .type_scale(TEXT_SMALL)
+                        .text_color(color)
+                        .child(text),
+                )
+                .child(
+                    pill("pick-background", "Anderes Bild", Look::Edge, px(36.), cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_backdrop(cx))),
+                ),
+        )
     }
 
     /// Verschlüsselungsstand; bleibt erreichbar, wenn der Hinweis ausgeblendet ist.
-    fn security_settings(&self, cx: &mut Context<Self>) -> Div {
+    fn security_rows(&self, cx: &mut Context<Self>) -> [Div; 2] {
+        let c = colors(cx);
         let verified = self.crypto.device_verified;
-        let (device, device_text) = if verified {
-            ("Gerät verifiziert", "Andere vertrauen diesem Gerät.")
-        } else {
-            (
-                "Gerät nicht verifiziert",
-                "Bestätige es mit einem anderen Gerät oder deinem Schlüssel.",
-            )
+        let known = self.crypto.recovery.is_some();
+        let device = match (verified, known) {
+            (true, _) => "Bestätigt",
+            (false, true) => "Noch nicht bestätigt",
+            (false, false) => "Der Stand ist noch nicht bekannt",
         };
-        let (backup, backup_text) = match self.crypto.recovery {
-            Some(RecoveryState::Enabled) => (
-                "Schlüssel-Backup aktiv",
-                "Alte Nachrichten bleiben nach dem Abmelden lesbar.",
-            ),
+        let action = |id: &'static str, label: &'static str, cx: &mut Context<Self>| -> Button {
+            pill(id, label, Look::Primary, px(36.), cx)
+        };
+        let device_action =
+            (!verified && known).then(|| {
+                action("settings-verify", "Bestätigen", cx).on_click(cx.listener(
+                    |this, _, window, cx| this.open_prompt(CryptoPrompt::Device, window, cx),
+                ))
+            });
+        let (backup, backup_action) = match self.crypto.recovery {
+            Some(RecoveryState::Enabled) => ("Eingerichtet", None),
             Some(RecoveryState::Disabled) => (
-                "Kein Schlüssel-Backup",
-                "Beim Abmelden gehen verschlüsselte Nachrichten verloren.",
+                "Nicht eingerichtet",
+                Some(
+                    action("settings-backup", "Einrichten", cx).on_click(cx.listener(
+                        |this, _, window, cx| this.open_prompt(CryptoPrompt::Backup, window, cx),
+                    )),
+                ),
             ),
             Some(RecoveryState::Incomplete) => (
-                "Schlüssel-Backup nicht verbunden",
-                "Dieses Gerät braucht noch deinen Wiederherstellungsschlüssel.",
+                "Auf diesem Gerät noch gesperrt",
+                // Sonst führt schon die Zeile darüber dorthin.
+                verified.then(|| {
+                    action("settings-key", "Schlüssel eingeben", cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.enter_key(window, cx)))
+                }),
             ),
-            Some(RecoveryState::Unknown) | None => {
-                ("Schlüssel-Backup", "Der Stand ist noch nicht bekannt.")
-            }
+            Some(RecoveryState::Unknown) | None => ("Der Stand ist noch nicht bekannt", None),
         };
-        let recovery = self.crypto.recovery;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(setting_row(device, device_text, cx).when(!verified, |row| {
-                row.child(self.verify_button("settings-verify", cx))
-            }))
-            .child(
-                setting_row(backup, backup_text, cx)
-                    .when(recovery == Some(RecoveryState::Incomplete), |row| {
-                        row.child(self.enter_key_button("settings-key", cx))
-                    })
-                    .when(recovery == Some(RecoveryState::Disabled), |row| {
-                        row.child(self.enable_backup_button("settings-backup", cx))
-                    }),
-            )
+        [
+            setting_row("Dieses Gerät", device, &c).children(device_action),
+            setting_row("Schlüssel-Backup", backup, &c).children(backup_action),
+        ]
     }
 
-    fn logout_row(&self, cx: &mut Context<Self>) -> Div {
-        if !self.confirm_logout {
-            return div().flex().child(
-                Button::new("logout")
-                    .icon(IconName::LogOut)
-                    .label("Abmelden")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_logout = true;
-                        cx.notify();
-                    })),
-            );
-        }
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(TEXT_LABEL)
-                    .child("Wirklich abmelden?"),
-            )
-            .child(
-                Button::new("logout-cancel")
-                    .label("Abbrechen")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_logout = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("logout-confirm")
-                    .danger()
-                    .label("Abmelden")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_settings = false;
-                        this.confirm_logout = false;
-                        (this.send)(Command::Logout);
-                        cx.notify();
-                    })),
-            )
-    }
-
-    pub(crate) fn settings_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.show_settings {
-            return None;
-        }
-        let SessionState::LoggedIn { user_id } = &self.session else {
-            return None;
+    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        let user_id = match &self.session {
+            SessionState::LoggedIn { user_id } => user_id.as_str(),
+            _ => "",
         };
-        let name = format::local_part(user_id);
-        let border = cx.theme().border;
+        let connection = match self.sync {
+            SyncState::Running => "Verbunden",
+            SyncState::Idle => "Verbindung wird aufgebaut",
+            SyncState::Offline => "Offline",
+            SyncState::Error => "Synchronisation gestört",
+        };
         let account = div()
             .flex()
             .items_center()
-            .gap_3()
-            .child(avatar(user_id, name, px(44.), Shape::Person, cx))
+            .gap(px(14.))
+            .child(avatar(
+                user_id,
+                format::local_part(user_id),
+                px(56.),
+                Shape::Person,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -282,38 +470,43 @@ impl AppView {
                     .child(
                         div()
                             .truncate()
+                            .type_scale(TEXT_HEAD)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.to_owned()),
+                            .child(user_id.to_owned()),
                     )
                     .child(
                         div()
-                            .truncate()
-                            .text_size(TEXT_SMALL)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(user_id.clone()),
+                            .type_scale(TEXT_SMALL)
+                            .text_color(c.muted)
+                            .child(connection),
                     ),
+            )
+            .child(
+                pill("logout", "Abmelden", Look::Warn, px(40.), cx).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.confirm_logout = true;
+                        this.focus_view(window, cx);
+                    },
+                )),
             );
-        let section = |title: &'static str, content: Div, cx: &App| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .pt_4()
-                .border_t_1()
-                .border_color(border)
-                .child(group_label(title, cx))
-                .child(content)
+        let section = |title: &'static str| {
+            div().flex().flex_col().child(
+                div()
+                    .mb_1()
+                    .type_scale(TEXT_SMALL)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.muted)
+                    .child(title),
+            )
         };
-        let notifications = div()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let security = section("Sicherheit").children(self.security_rows(cx));
+        let notifications = section("Benachrichtigungen")
             .child(self.setting_switch(
                 "setting-notifications",
                 "Desktop-Benachrichtigungen",
-                "Bei neuen Nachrichten und Erwähnungen",
+                "Meldet neue Nachrichten in anderen Räumen",
                 self.settings.notifications,
-                |s, value| s.notifications = value,
+                |s| s.notifications = !s.notifications,
                 cx,
             ))
             .child(self.setting_switch(
@@ -321,97 +514,224 @@ impl AppView {
                 "Absender und Text anzeigen",
                 "Sonst steht dort nur „Neue Nachricht“",
                 self.settings.preview,
-                |s, value| s.preview = value,
+                |s| s.preview = !s.preview,
                 cx,
             ));
-        let theme_choice = self.theme_choice(cx);
-        let security = self.security_settings(cx);
-        let logout = self.logout_row(cx);
+        let looks = div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(self.appearance_row(cx))
+            .child(section("Farben").gap_2().child(self.theme_tiles(cx)))
+            .child(
+                section("Chathintergrund")
+                    .gap_2()
+                    .child(self.background_tiles(cx))
+                    .children(self.background_status(cx)),
+            );
 
-        Some(
-            dialog_card(px(500.), cx)
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pl_6()
-                        .pr_4()
-                        .pt_4()
-                        .pb_3()
-                        .child(
-                            div()
-                                .text_size(TEXT_TITLE)
-                                .font_weight(FontWeight::BOLD)
-                                .child("Einstellungen"),
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .h(HEADER_HEIGHT)
+                    .pl_5()
+                    .pr_3()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .type_scale(TEXT_HEAD)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Einstellungen"),
+                    )
+                    .child(
+                        icon_button(
+                            "close-settings",
+                            Glyph::Close,
+                            px(44.),
+                            "Einstellungen schließen (Esc)",
+                            cx,
                         )
-                        .child(
-                            icon_button("close-settings", IconName::Close, "Schließen (Esc)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.dismiss_dialog(window, cx);
-                                })),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_settings = false;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div().size_full().overflow_y_scrollbar().child(
+                            div().w_full().flex().justify_center().child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(560.))
+                                    .px_5()
+                                    .pt_7()
+                                    .pb_10()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_8()
+                                    .child(account)
+                                    .child(security)
+                                    .child(notifications)
+                                    .child(looks),
+                            ),
                         ),
-                )
-                .child(
-                    div()
-                        .id("settings-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .px_6()
-                        .pb_6()
-                        .child(account)
-                        .child(section("Darstellung", theme_choice, cx))
-                        .child(section("Benachrichtigungen", notifications, cx))
-                        .child(section("Sicherheit", security, cx))
-                        .child(section("Sitzung", logout, cx)),
-                ),
-        )
+                    )
+                    .child(edge_fade(c.chat, px(14.), true)),
+            )
     }
 }
 
 /// Zeile mit Titel und Erklärung; das Bedienelement folgt als Kind rechts.
-fn setting_row(title: &'static str, text: &'static str, cx: &App) -> Div {
-    div().flex().items_center().gap_4().child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .line_height(px(18.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text),
-            ),
-    )
+fn setting_row(title: &'static str, text: &'static str, c: &Colors) -> Div {
+    div()
+        .min_h(px(64.))
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_4()
+        .border_b_1()
+        .border_color(c.line)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(title)
+                .child(div().type_scale(TEXT_SMALL).text_color(c.muted).child(text)),
+        )
+}
+
+fn tile_grid() -> Div {
+    div().flex().flex_wrap().gap_3()
+}
+
+/// Auswahlkachel mit Vorschau und Namen.
+fn tile(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    selected: bool,
+    sample: Div,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    let frame = if selected { c.text } else { c.line };
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(name)
+        .aria_selected(selected)
+        .tab_index(0)
+        .flex_none()
+        .w(px(94.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .cursor_pointer()
+        .child(
+            // Der Rahmen ist immer gleich breit, sonst verschiebt die Auswahl etwas.
+            div()
+                .h(px(60.))
+                .p(px(2.))
+                .rounded(RADIUS)
+                .border_2()
+                .border_color(frame)
+                .child(sample.rounded(px(8.))),
+        )
+        .child(
+            div()
+                .type_scale(TEXT_CAPTION)
+                .text_center()
+                .truncate()
+                .map(|label| {
+                    if selected {
+                        label.font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        label.text_color(c.muted)
+                    }
+                })
+                .child(name),
+        )
+}
+
+/// Kleine Unterhaltung in den Farben des Schemas.
+fn theme_sample(theme: &ThemeDef, dark: bool) -> Div {
+    let c = Colors::from(if dark { &theme.dark } else { &theme.light });
+    let bubble = |width: f32, color: Hsla| div().w(px(width)).h(px(13.)).rounded(px(6.)).bg(color);
+    div()
+        .size_full()
+        .px_2()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(5.))
+        .bg(c.chat)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(bubble(38., c.incoming))
+                .child(div().size(px(8.)).rounded_full().bg(c.signal)),
+        )
+        .child(div().flex().justify_end().child(bubble(46., c.out)))
 }
 
 #[cfg(test)]
 mod tests {
     // Kein Glob: `gpui_kit::*` würde `#[test]` überdecken.
-    use super::Settings;
+    use super::{Appearance, Background, Settings};
 
     #[test]
-    fn unknown_or_broken_lines_keep_defaults() {
-        let parsed = Settings::parse("dark=false\nnotifications=vielleicht\nx=true\n");
+    fn files_from_older_versions_still_load() {
+        let parsed = Settings::parse("dark=false\nnotifications=false\npreview=true\n");
         assert_eq!(
             parsed,
             Settings {
-                dark: false,
+                appearance: Appearance::Light,
+                notifications: false,
                 ..Settings::default()
             }
         );
-        assert_eq!(Settings::parse(&parsed.serialize()), parsed);
+        assert_eq!(Settings::parse("dark=true").appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn unknown_or_broken_lines_keep_defaults() {
+        let parsed = Settings::parse(
+            "appearance=bunt\ntheme=neon\nbackground=muster:nix\nnotifications=vielleicht\nx=true\n",
+        );
+        assert_eq!(parsed, Settings::default());
+    }
+
+    #[test]
+    fn settings_survive_saving() {
+        let settings = Settings {
+            appearance: Appearance::Dark,
+            theme: "ozean",
+            background: Background::Image,
+            background_image: Some("/bilder/a=b und c.png".into()),
+            notifications: false,
+            preview: false,
+        };
+        assert_eq!(Settings::parse(&settings.serialize()), settings);
+    }
+
+    #[test]
+    fn a_path_cannot_add_lines() {
+        let settings = Settings {
+            background_image: Some("/x\npreview=false".into()),
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&settings.serialize()), Settings::default());
     }
 }
