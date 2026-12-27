@@ -126,7 +126,9 @@ impl AppView {
             .cursor_pointer()
             .when(active, |row| row.bg(cx.theme().accent))
             .hover(|row| row.bg(cx.theme().accent))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_room(id.clone(), cx)))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_room(id.clone(), window, cx)),
+            )
             .child(avatar(&room.id, &room.name, px(36.)))
             .child(
                 div()

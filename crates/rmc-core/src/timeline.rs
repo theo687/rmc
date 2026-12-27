@@ -2,20 +2,23 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::Client;
+use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
+use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent};
+use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
 use matrix_sdk_ui::RoomListService;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    EventSendState, EventTimelineItem, MsgLikeKind, RoomExt, Timeline, TimelineDetails,
-    TimelineItem as SdkItem, TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking,
-    VirtualTimelineItem,
+    EventSendState, EventTimelineItem, MembershipChange, MsgLikeKind, RoomExt, Timeline,
+    TimelineDetails, TimelineItem as SdkItem, TimelineItemContent, TimelineItemKind,
+    TimelineReadReceiptTracking, VirtualTimelineItem, default_event_filter,
 };
 use tokio::task::JoinSet;
 
@@ -45,6 +48,7 @@ impl OpenRoom {
         rooms.set_room_subscriptions(&[&room_id]).await;
         let timeline = Arc::new(
             room.timeline_builder()
+                .event_filter(is_shown)
                 .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
                 .build()
                 .await?,
@@ -93,19 +97,63 @@ impl OpenRoom {
             }
             Some(key) => {
                 let event_id = self
-                    .timeline
-                    .items()
-                    .await
-                    .iter()
-                    .find(|item| item.unique_id().0 == key)
-                    .and_then(|item| item.as_event()?.event_id().map(ToOwned::to_owned))
-                    .ok_or_else(|| anyhow!("Die beantwortete Nachricht ist nicht mehr da"))?;
+                    .event(&key)
+                    .await?
+                    .event_id()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| anyhow!("Die Nachricht ist noch nicht gesendet"))?;
                 let content = RoomMessageEventContentWithoutRelation::text_plain(body);
                 self.timeline.send_reply(content, event_id).await?;
             }
         }
         Ok(())
     }
+
+    pub(crate) async fn edit_text(&self, key: &str, body: String) -> Result<()> {
+        let event = self.event(key).await?;
+        if !is_editable_text(&event) {
+            bail!("Nur eigene Textnachrichten lassen sich bearbeiten");
+        }
+        let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+        self.timeline
+            .edit(&event.identifier(), EditedContent::RoomMessage(content))
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn toggle_reaction(&self, key: &str, reaction: &str) -> Result<()> {
+        let event = self.event(key).await?;
+        self.timeline
+            .toggle_reaction(&event.identifier(), reaction)
+            .await?;
+        Ok(())
+    }
+
+    /// Das Ereignis zu einem `TimelineItem::key`.
+    async fn event(&self, key: &str) -> Result<EventTimelineItem> {
+        self.timeline
+            .items()
+            .await
+            .iter()
+            .find(|item| item.unique_id().0 == key)
+            .and_then(|item| item.as_event().cloned())
+            .ok_or_else(|| anyhow!("Die Nachricht ist nicht mehr da"))
+    }
+}
+
+/// `is_editable` gilt auch für Bilder und Umfragen; hier zählt nur Text.
+fn is_editable_text(event: &EventTimelineItem) -> bool {
+    event.is_editable()
+        && matches!(
+            event.content(),
+            TimelineItemContent::MsgLike(content) if matches!(
+                &content.kind,
+                MsgLikeKind::Message(message) if matches!(
+                    message.msgtype(),
+                    MessageType::Text(_) | MessageType::Emote(_) | MessageType::Notice(_)
+                )
+            )
+        )
 }
 
 async fn forward(timeline: Arc<Timeline>, room_id: OwnedRoomId, events: Events) {
@@ -214,18 +262,50 @@ fn notice(text: impl Into<String>) -> TimelineKind {
     TimelineKind::Notice { text: text.into() }
 }
 
+/// Von den Zustandsereignissen erscheinen nur Änderungen der Mitgliedschaft;
+/// Raumeinstellungen und Profiländerungen würden den Verlauf zudecken.
+fn is_shown(event: &AnySyncTimelineEvent, rules: &RoomVersionRules) -> bool {
+    let relevant = match event {
+        AnySyncTimelineEvent::State(AnySyncStateEvent::RoomMember(SyncStateEvent::Original(
+            member,
+        ))) => member
+            .unsigned
+            .prev_content
+            .as_ref()
+            .is_none_or(|previous| previous.membership != member.content.membership),
+        AnySyncTimelineEvent::State(_) => false,
+        AnySyncTimelineEvent::MessageLike(_) => true,
+    };
+    relevant && default_event_filter(event, rules)
+}
+
+fn membership_text(name: &str, change: Option<MembershipChange>) -> String {
+    use MembershipChange as C;
+    match change {
+        Some(C::Joined | C::InvitationAccepted) => format!("{name} ist beigetreten"),
+        Some(C::Left) => format!("{name} hat den Raum verlassen"),
+        Some(C::Invited) => format!("{name} wurde eingeladen"),
+        Some(C::InvitationRejected) => format!("{name} hat die Einladung abgelehnt"),
+        Some(C::InvitationRevoked) => format!("Einladung für {name} zurückgezogen"),
+        Some(C::Kicked) => format!("{name} wurde entfernt"),
+        Some(C::Banned | C::KickedAndBanned) => format!("{name} wurde gesperrt"),
+        Some(C::Unbanned) => format!("Sperre für {name} aufgehoben"),
+        Some(C::Knocked) => format!("{name} möchte beitreten"),
+        _ => format!("Mitgliedschaft von {name} geändert"),
+    }
+}
+
 fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
     let sender_name = display_name(event.sender(), event.sender_profile());
-    let TimelineItemContent::MsgLike(content) = event.content() else {
-        return notice(match event.content() {
-            TimelineItemContent::MembershipChange(change) => {
-                format!("Mitgliedschaft von {} geändert", change.user_id())
-            }
-            TimelineItemContent::ProfileChange(_) => {
-                format!("{sender_name} hat das Profil geändert")
-            }
-            _ => format!("{sender_name} hat den Raum geändert"),
-        });
+    let content = match event.content() {
+        TimelineItemContent::MsgLike(content) => content,
+        TimelineItemContent::MembershipChange(change) => {
+            let name = change
+                .display_name()
+                .unwrap_or_else(|| change.user_id().localpart().to_owned());
+            return notice(membership_text(&name, change.change()));
+        }
+        _ => return notice(format!("Nicht unterstütztes Ereignis von {sender_name}")),
     };
     let (body, edited) = match &content.kind {
         MsgLikeKind::Message(message) => (message_text(message.msgtype()), message.is_edited()),
@@ -266,6 +346,7 @@ fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
         timestamp_ms: event.timestamp().get().into(),
         is_own: event.is_own(),
         edited,
+        editable: is_editable_text(event),
         send_state: match event.send_state() {
             Some(EventSendState::NotSentYet { .. }) => SendState::Pending,
             Some(EventSendState::SendingFailed { .. }) => SendState::Failed,

@@ -22,6 +22,8 @@ Befehle:
   more                            ältere Nachrichten laden
   send <text>                     Nachricht senden
   reply <nr> <text>               auf die Nachricht <nr> antworten
+  edit <nr> <text>                eigene Nachricht ändern
+  react <nr> <emoji>              Reaktion setzen oder zurücknehmen
   close                           Raum schließen
   verify                          andere eigene Geräte um Verifizierung bitten
   accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
@@ -73,6 +75,23 @@ fn main() {
             "login" => login(rest),
             "restore" => Some(Command::RestoreSession),
             "logout" => Some(Command::Logout),
+            "edit" | "react" => rest.split_once(' ').and_then(|(number, value)| {
+                let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+                let (room_id, key) = (view.open.clone()?, item.key.clone());
+                Some(if verb == "edit" {
+                    Command::EditText {
+                        room_id,
+                        key,
+                        body: value.into(),
+                    }
+                } else {
+                    Command::ToggleReaction {
+                        room_id,
+                        key,
+                        reaction: value.into(),
+                    }
+                })
+            }),
             "verify" => Some(Command::RequestVerification),
             "accept" => Some(Command::AcceptVerification),
             "match" => Some(Command::ConfirmVerification),
