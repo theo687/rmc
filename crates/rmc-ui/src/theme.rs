@@ -321,6 +321,7 @@ glyphs! {
     Send => "send",
     Settings => "settings",
     Shield => "shield",
+    Star => "star",
     Trash => "trash",
     Video => "video",
     Warn => "warn",

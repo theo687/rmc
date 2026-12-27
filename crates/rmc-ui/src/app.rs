@@ -20,8 +20,10 @@ use crate::{
     avatars::Avatars,
     background::{Backdrop, Background},
     crypto::CryptoState,
+    room_settings::RoomSettings,
     rooms::RoomFilter,
     search::MessageSearch,
+    settings::ProfileEdit,
     settings::Settings,
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
@@ -122,6 +124,9 @@ pub(crate) struct AppView {
     /// `None` im Demo-Betrieb: dann wird nichts gespeichert.
     pub settings_path: Option<PathBuf>,
     pub show_settings: bool,
+    pub profile_edit: Option<ProfileEdit>,
+    /// Einstellungen des offenen Raums; liegen über der Unterhaltung.
+    pub room_settings: Option<RoomSettings>,
     /// In schmalen Fenstern ausgeklappte Raumliste.
     pub side_open: bool,
     /// Menü in der Kopfzeile des Raums.
@@ -246,6 +251,8 @@ impl AppView {
             backdrop: Backdrop::default(),
             settings_path,
             show_settings: false,
+            profile_edit: None,
+            room_settings: None,
             side_open: false,
             room_menu: false,
             login_incomplete: false,
@@ -276,11 +283,13 @@ impl AppView {
                     self.confirm_logout = false;
                     self.confirm_delete = None;
                     self.show_settings = false;
+                    self.room_settings = None;
                     self.message_search = None;
                     self.notice = None;
                     self.thumbnails.clear(cx);
                     self.avatars.clear(cx);
                     self.profile = (None, None);
+                    self.profile_edit = None;
                     self.open.clear();
                     self.reply_to = None;
                     self.editing = None;
@@ -296,6 +305,7 @@ impl AppView {
                 for diff in diffs {
                     diff.apply(&mut self.rooms);
                 }
+                self.drop_stale_room_settings();
             }
             CoreEvent::Timeline { room_id, diffs } => {
                 let active = self.open.active() == Some(room_id.as_str());
@@ -331,6 +341,15 @@ impl AppView {
                     timeline.delete_others = delete_others;
                 }
             }
+            CoreEvent::RoomDetails(details) => self.room_details_changed(details),
+            CoreEvent::RoomMembers { room_id, members } => {
+                self.room_members_changed(&room_id, members, cx);
+            }
+            CoreEvent::RoomChanged {
+                room_id,
+                change,
+                error,
+            } => self.room_change_finished(&room_id, change, error.as_deref(), cx),
             CoreEvent::Error { message } => {
                 self.error = Some(message.into());
                 // Sonst bliebe „Beitritt läuft…“ nach einem Fehler stehen.
@@ -349,7 +368,15 @@ impl AppView {
             CoreEvent::Profile {
                 display_name,
                 avatar_url,
-            } => self.profile = (display_name, avatar_url),
+            } => {
+                self.profile = (display_name, avatar_url);
+                if let Some(edit) = &mut self.profile_edit {
+                    edit.stale = true;
+                }
+            }
+            CoreEvent::ProfileChanged { change, error } => {
+                self.profile_change_finished(change, error.as_deref(), cx);
+            }
             CoreEvent::Spaces(spaces) => {
                 if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
                     self.space = None;
@@ -395,6 +422,7 @@ impl AppView {
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.message_search = None;
         self.show_settings = false;
+        self.close_room_settings();
         self.side_open = false;
         self.room_menu = false;
         if self.open.active() == Some(room_id.as_str()) {
@@ -440,7 +468,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>) {
+    pub fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>) {
         self.notice = Some(notice.clone());
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(NOTICE_DURATION).await;
@@ -480,6 +508,9 @@ impl AppView {
             self.confirm_leave = false;
             self.confirm_logout = false;
             self.confirm_delete = None;
+            if let Some(settings) = &mut self.room_settings {
+                settings.confirm = None;
+            }
         }
         self.focus_view(window, cx);
     }
@@ -495,7 +526,8 @@ impl AppView {
             || self.crypto.prompt.is_some()
             || self.confirm_leave
             || self.confirm_logout
-            || self.confirm_delete.is_some();
+            || self.confirm_delete.is_some()
+            || self.room_confirm_open();
         if self.crypto.verification.is_some() || self.crypto.recovery_key.is_some() {
             // Verifizierung und Wiederherstellungsschlüssel brauchen eine Antwort.
         } else if dialog {
@@ -508,6 +540,9 @@ impl AppView {
         } else if self.show_settings {
             self.show_settings = false;
             cx.notify();
+        } else if self.room_settings.is_some() {
+            self.close_room_settings();
+            self.focus_view(window, cx);
         } else if self.message_search.is_some() {
             self.close_search(window, cx);
         } else {
@@ -746,7 +781,8 @@ impl AppView {
             .or_else(|| self.prompt_dialog(cx))
             .or_else(|| self.logout_dialog(cx))
             .or_else(|| self.leave_dialog(cx))
-            .or_else(|| self.delete_dialog(cx))?;
+            .or_else(|| self.delete_dialog(cx))
+            .or_else(|| self.room_settings_dialog(cx))?;
         Some(
             overlay(dialog.id("dialog-card").occlude(), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx))),
@@ -765,7 +801,10 @@ impl AppView {
                 .child("Sitzung wird geladen…");
         }
         if self.show_settings {
-            return self.render_settings(cx);
+            return self.render_settings(window, cx);
+        }
+        if let Some(settings) = &self.room_settings {
+            return self.render_room_settings(settings, window, cx);
         }
         match self.message_search.take() {
             Some(search) => {
@@ -898,7 +937,11 @@ pub fn run(
                     view.update(cx, |view, cx| view.handle_event(event, cx));
                     // Schlägt nur fehl, wenn das Fenster schon geschlossen ist.
                     let _ = handle.update(cx, |_, window, cx| {
-                        view.update(cx, |view, cx| view.follow_accepted_invite(window, cx));
+                        view.update(cx, |view, cx| {
+                            view.follow_accepted_invite(window, cx);
+                            view.refresh_room_fields(window, cx);
+                            view.refresh_profile_field(window, cx);
+                        });
                     });
                 }
             })

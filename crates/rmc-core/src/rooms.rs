@@ -85,6 +85,7 @@ async fn summarize(room: Room) -> RoomSummary {
         is_direct,
         is_encrypted: room.encryption_state().is_encrypted(),
         is_invite: room.state() == matrix_sdk::RoomState::Invited,
+        is_favourite: room.is_favourite(),
     }
 }
 

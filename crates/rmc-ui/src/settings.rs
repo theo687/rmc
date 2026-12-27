@@ -2,15 +2,22 @@
 
 use std::{fs, path::Path, path::PathBuf};
 
-use gpui_kit::component::{button::Button, scroll::ScrollableElement as _};
+use gpui_kit::component::{
+    Disableable as _,
+    button::Button,
+    input::{InputEvent, InputState},
+    scroll::ScrollableElement as _,
+};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{RecoveryState, SessionState, SyncState};
+use rmc_core::{Command, ProfileChange, RecoveryState, SessionState, SyncState};
 
 use crate::{
     app::AppView,
     background::{self, Background, PATTERNS, SOLIDS},
     crypto::CryptoPrompt,
     format,
+    login::form_field,
+    room_settings::refreshed,
     theme::{
         self, Colors, Glyph, HEADER_HEIGHT, RADIUS, TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL,
         TypeScale as _, colors,
@@ -157,6 +164,17 @@ impl Settings {
     }
 }
 
+/// Feld für den Anzeigenamen und laufende Änderungen am eigenen Profil.
+pub(crate) struct ProfileEdit {
+    name: Entity<InputState>,
+    /// Zuletzt vom Server übernommener Name.
+    saved: String,
+    busy: Vec<ProfileChange>,
+    /// Ein neuer Stand wartet darauf, ins Feld übernommen zu werden.
+    pub stale: bool,
+    _subscription: Subscription,
+}
+
 impl AppView {
     /// Übernimmt geänderte Einstellungen sofort und speichert sie.
     pub(crate) fn change_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
@@ -202,10 +220,173 @@ impl AppView {
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings = true;
+        self.close_room_settings();
         self.side_open = false;
         self.room_menu = false;
+        let saved = self.profile.0.clone().unwrap_or_default();
+        let name = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Wie andere dich sehen");
+            input.set_value(saved.clone(), window, cx);
+            input
+        });
+        let subscription = cx.subscribe_in(&name, window, |this, _, event, _, cx| match event {
+            InputEvent::PressEnter { .. } => this.save_display_name(cx),
+            _ => cx.notify(),
+        });
+        // Eine noch laufende Änderung bleibt als solche sichtbar.
+        let busy = self.profile_edit.take().map(|edit| edit.busy);
+        self.profile_edit = Some(ProfileEdit {
+            name,
+            saved,
+            busy: busy.unwrap_or_default(),
+            stale: false,
+            _subscription: subscription,
+        });
         // Damit Esc in der Ansicht ankommt.
         self.focus_view(window, cx);
+    }
+
+    /// Übernimmt den Namen vom Server, ohne Getipptes zu überschreiben.
+    pub(crate) fn refresh_profile_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.profile.0.clone().unwrap_or_default();
+        let Some(edit) = &mut self.profile_edit else {
+            return;
+        };
+        if !std::mem::take(&mut edit.stale) {
+            return;
+        }
+        if let Some(value) = refreshed(&edit.name.read(cx).value(), &edit.saved, &server) {
+            edit.name
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        edit.saved = server;
+    }
+
+    /// Schickt eine Änderung ab, sofern keine derselben Art läuft.
+    fn change_profile(&mut self, change: ProfileChange, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.profile_edit
+            && !edit.busy.iter().any(|busy| same_kind(busy, &change))
+        {
+            edit.busy.push(change.clone());
+            self.error = None;
+            (self.send)(Command::ChangeProfile { change });
+        }
+        cx.notify();
+    }
+
+    /// Der eingetippte Name, sofern er sich speichern lässt.
+    fn edited_name(&self, cx: &App) -> Option<String> {
+        let edit = self.profile_edit.as_ref()?;
+        let value = edit.name.read(cx).value();
+        let value = value.trim();
+        (!value.is_empty() && value != edit.saved).then(|| value.to_owned())
+    }
+
+    fn save_display_name(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = self.edited_name(cx) {
+            self.change_profile(ProfileChange::Name(name), cx);
+        }
+    }
+
+    pub(crate) fn profile_change_finished(
+        &mut self,
+        change: ProfileChange,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = &mut self.profile_edit {
+            edit.busy.retain(|busy| !same_kind(busy, &change));
+        }
+        match error {
+            Some(error) => self.error = Some(format!("Profil nicht geändert: {error}").into()),
+            None => {
+                let notice = match change {
+                    ProfileChange::Name(_) => "Anzeigename gespeichert",
+                    ProfileChange::Avatar(Some(_)) => "Profilbild geändert",
+                    ProfileChange::Avatar(None) => "Profilbild entfernt",
+                };
+                self.show_notice(notice.into(), cx);
+            }
+        }
+    }
+
+    fn pick_profile_avatar(&mut self, cx: &mut Context<Self>) {
+        let choice = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Auswählen".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let result = choice.await;
+            let _ = view.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.change_profile(ProfileChange::Avatar(Some(path)), cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    this.error = Some(format!("Dateidialog: {error}").into());
+                    cx.notify();
+                }
+                // Abgebrochen.
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Profilbild und Anzeigename.
+    fn account_profile(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let edit = self.profile_edit.as_ref()?;
+        let c = colors(cx);
+        let busy_avatar = edit
+            .busy
+            .iter()
+            .any(|change| matches!(change, ProfileChange::Avatar(_)));
+        let saving = edit
+            .busy
+            .iter()
+            .any(|change| matches!(change, ProfileChange::Name(_)));
+        let has_avatar = self.profile.1.is_some();
+        let text = match (busy_avatar, has_avatar) {
+            (true, _) => "Wird geändert…",
+            (false, true) => "Sehen alle, mit denen du schreibst",
+            (false, false) => "Noch keines gewählt",
+        };
+        let label = if has_avatar { "Ändern" } else { "Auswählen" };
+        let avatar = setting_row("Profilbild", text, &c)
+            .children(has_avatar.then(|| {
+                pill("remove-avatar", "Entfernen", Look::Quiet, px(36.), cx)
+                    .disabled(busy_avatar)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_profile(ProfileChange::Avatar(None), cx);
+                    }))
+            }))
+            .child(
+                pill("pick-avatar", label, Look::Edge, px(36.), cx)
+                    .disabled(busy_avatar)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_profile_avatar(cx))),
+            );
+        let name = form_field("Anzeigename", &edit.name, false, saving, false, window, cx);
+        let save = (saving || self.edited_name(cx).is_some()).then(|| {
+            let label = if saving {
+                "Wird gespeichert…"
+            } else {
+                "Speichern"
+            };
+            div().flex().child(
+                pill("save-name", label, Look::Primary, px(40.), cx)
+                    .disabled(saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_display_name(cx))),
+            )
+        });
+        Some(
+            section("Profil", &c)
+                .child(avatar)
+                .child(name.mt_4())
+                .children(save.map(|save| save.mt_4())),
+        )
     }
 
     fn setting_switch(
@@ -217,30 +398,7 @@ impl AppView {
         flip: fn(&mut Settings),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let c = colors(cx);
-        let knob = div()
-            .flex_none()
-            .w(px(44.))
-            .h(px(26.))
-            .p(px(3.))
-            .flex()
-            .rounded(px(13.))
-            .bg(if checked { c.primary } else { c.edge })
-            .when(checked, |track| track.justify_end())
-            .child(div().size(px(20.)).rounded_full().bg(c.panel));
-        setting_row(title, text, &c)
-            .child(knob)
-            .id(id)
-            .role(Role::Switch)
-            .aria_label(title)
-            .aria_toggled(if checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .tab_index(0)
-            .focus_visible(|row| row.border_color(c.text))
-            .cursor_pointer()
+        switch_row(id, title, text, checked, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.edit_settings(flip, cx)))
     }
 
@@ -440,7 +598,7 @@ impl AppView {
         ]
     }
 
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let user_id = match &self.session {
             SessionState::LoggedIn { user_id } => user_id.as_str(),
@@ -501,18 +659,8 @@ impl AppView {
                     },
                 )),
             );
-        let section = |title: &'static str| {
-            div().flex().flex_col().child(
-                div()
-                    .mb_1()
-                    .type_scale(TEXT_SMALL)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.muted)
-                    .child(title),
-            )
-        };
-        let security = section("Sicherheit").children(self.security_rows(cx));
-        let notifications = section("Benachrichtigungen")
+        let security = section("Sicherheit", &c).children(self.security_rows(cx));
+        let notifications = section("Benachrichtigungen", &c)
             .child(self.setting_switch(
                 "setting-notifications",
                 "Desktop-Benachrichtigungen",
@@ -534,79 +682,144 @@ impl AppView {
             .flex_col()
             .gap_6()
             .child(self.appearance_row(cx))
-            .child(section("Farben").gap_2().child(self.theme_tiles(cx)))
+            .child(section("Farben", &c).gap_2().child(self.theme_tiles(cx)))
             .child(
-                section("Chathintergrund")
+                section("Chathintergrund", &c)
                     .gap_2()
                     .child(self.background_tiles(cx))
                     .children(self.background_status(cx)),
             );
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .h(HEADER_HEIGHT)
-                    .pl_5()
-                    .pr_3()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .type_scale(TEXT_HEAD)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Einstellungen"),
-                    )
-                    .child(
-                        icon_button(
-                            "close-settings",
-                            Glyph::Close,
-                            px(44.),
-                            "Einstellungen schließen (Esc)",
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_settings = false;
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(hairline(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div().size_full().overflow_y_scrollbar().child(
-                            div().w_full().flex().justify_center().child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(560.))
-                                    .px_5()
-                                    .pt_7()
-                                    .pb_10()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_8()
-                                    .child(account)
-                                    .child(security)
-                                    .child(notifications)
-                                    .child(looks),
-                            ),
-                        ),
-                    )
-                    .child(edge_fade(c.chat, px(14.), true)),
-            )
+        let close = icon_button(
+            "close-settings",
+            Glyph::Close,
+            px(44.),
+            "Einstellungen schließen (Esc)",
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_settings = false;
+            cx.notify();
+        }));
+        let profile = self.account_profile(window, cx);
+        settings_page(
+            "Einstellungen",
+            close,
+            std::iter::once(account)
+                .chain(profile)
+                .chain([security, notifications, looks]),
+            cx,
+        )
     }
 }
 
+/// Zwei Änderungen am selben Teil des Profils.
+fn same_kind(a: &ProfileChange, b: &ProfileChange) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+/// Seite im Hauptbereich: Kopfzeile, darunter die Abschnitte in einer Spalte.
+pub(crate) fn settings_page(
+    title: &'static str,
+    close: Button,
+    sections: impl IntoIterator<Item = Div>,
+    cx: &App,
+) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_none()
+                .h(HEADER_HEIGHT)
+                .pl_5()
+                .pr_3()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .type_scale(TEXT_HEAD)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(close),
+        )
+        .child(hairline(cx))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div().size_full().overflow_y_scrollbar().child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(560.))
+                                .px_5()
+                                .pt_7()
+                                .pb_10()
+                                .flex()
+                                .flex_col()
+                                .gap_8()
+                                .children(sections),
+                        ),
+                    ),
+                )
+                .child(edge_fade(colors(cx).chat, px(14.), true)),
+        )
+}
+
+/// Abschnitt mit Überschrift.
+pub(crate) fn section(title: &'static str, c: &Colors) -> Div {
+    div().flex().flex_col().child(
+        div()
+            .mb_1()
+            .type_scale(TEXT_SMALL)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c.muted)
+            .child(title),
+    )
+}
+
+/// Zeile, die als Ganzes ein Schalter ist.
+pub(crate) fn switch_row(
+    id: &'static str,
+    title: &'static str,
+    text: &'static str,
+    checked: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    let knob = div()
+        .flex_none()
+        .w(px(44.))
+        .h(px(26.))
+        .p(px(3.))
+        .flex()
+        .rounded(px(13.))
+        .bg(if checked { c.primary } else { c.edge })
+        .when(checked, |track| track.justify_end())
+        .child(div().size(px(20.)).rounded_full().bg(c.panel));
+    setting_row(title, text, &c)
+        .child(knob)
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(title)
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .tab_index(0)
+        .focus_visible(|row| row.border_color(c.text))
+        .cursor_pointer()
+}
+
 /// Zeile mit Titel und Erklärung; das Bedienelement folgt als Kind rechts.
-fn setting_row(title: &'static str, text: &'static str, c: &Colors) -> Div {
+pub(crate) fn setting_row(title: &'static str, text: impl Into<SharedString>, c: &Colors) -> Div {
     div()
         .min_h(px(64.))
         .py_2()
@@ -616,11 +829,12 @@ fn setting_row(title: &'static str, text: &'static str, c: &Colors) -> Div {
         .border_b_1()
         .border_color(c.line)
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(title)
-                .child(div().type_scale(TEXT_SMALL).text_color(c.muted).child(text)),
+            div().flex_1().min_w_0().child(title).child(
+                div()
+                    .type_scale(TEXT_SMALL)
+                    .text_color(c.muted)
+                    .child(text.into()),
+            ),
         )
 }
 

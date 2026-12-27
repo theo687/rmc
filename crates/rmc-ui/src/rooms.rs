@@ -105,8 +105,8 @@ impl AppView {
                     && room.name.to_lowercase().contains(&needle)
             })
             .collect();
-        // Einladungen stehen oben, sonst bleibt die Reihenfolge des Kerns.
-        visible.sort_by_key(|&i| !self.rooms[i].is_invite);
+        // Einladungen stehen oben, dann Favoriten, sonst bleibt die Reihenfolge des Kerns.
+        visible.sort_by_key(|&i| rank(&self.rooms[i]));
 
         let loading =
             self.starting || (self.rooms.is_empty() && matches!(self.sync, SyncState::Idle));
@@ -354,6 +354,15 @@ impl AppView {
     }
 }
 
+/// Platz in der Raumliste, kleinere zuerst.
+fn rank(room: &RoomSummary) -> u8 {
+    match (room.is_invite, room.is_favourite) {
+        (true, _) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+    }
+}
+
 /// Letzte Nachricht mit Absender. In Direktnachrichten ist der Name überflüssig.
 fn preview_line(room: &RoomSummary) -> String {
     let Some(text) = room.last_message.as_deref().map(format::first_line) else {
@@ -417,6 +426,14 @@ fn room_text(room: &RoomSummary, news: bool, c: &Colors, cx: &App) -> Div {
                         })
                         .child(room.name.clone()),
                 )
+                .children(room.is_favourite.then(|| {
+                    div()
+                        .id("favourite")
+                        .aria_label("Favorit")
+                        .flex_none()
+                        .self_center()
+                        .child(glyph(Glyph::Star, px(13.)).text_color(c.muted))
+                }))
                 .children(when.map(|when| {
                     div()
                         .flex_none()
@@ -533,7 +550,7 @@ fn ghost_rows(wide: bool, c: &Colors) -> Div {
 #[cfg(test)]
 mod tests {
     // Kein Glob: `gpui_kit::*` würde `#[test]` überdecken.
-    use super::{RoomFilter, RoomSummary};
+    use super::{RoomFilter, RoomSummary, rank};
 
     #[test]
     fn filters_separate_direct_and_unread_rooms() {
@@ -550,6 +567,7 @@ mod tests {
             is_direct: true,
             is_encrypted: true,
             is_invite: false,
+            is_favourite: false,
         };
         let accepted = RoomFilter::ALL.map(|filter| filter.matches(&direct));
         assert_eq!(accepted, [true, false, true]);
@@ -560,5 +578,16 @@ mod tests {
         };
         let accepted = RoomFilter::ALL.map(|filter| filter.matches(&invite));
         assert_eq!(accepted, [true, true, false]);
+
+        let favourite = RoomSummary {
+            is_favourite: true,
+            is_invite: false,
+            ..invite.clone()
+        };
+        let plain = RoomSummary {
+            is_favourite: false,
+            ..favourite.clone()
+        };
+        assert!(rank(&invite) < rank(&favourite) && rank(&favourite) < rank(&plain));
     }
 }

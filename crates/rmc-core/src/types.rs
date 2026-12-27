@@ -13,6 +13,15 @@ pub struct CoreConfig {
     pub data_dir: PathBuf,
 }
 
+/// Änderung am eigenen Profil.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileChange {
+    /// Neuer Anzeigename.
+    Name(String),
+    /// Neues Profilbild aus dieser Datei; `None` entfernt es.
+    Avatar(Option<PathBuf>),
+}
+
 /// Auftrag der Oberfläche an den Kern.
 #[derive(Clone)]
 pub enum Command {
@@ -94,6 +103,21 @@ pub enum Command {
     /// Avatarbild zu einer `mxc://`-Adresse laden; Antwort ist `CoreEvent::Avatar`.
     FetchAvatar {
         url: String,
+    },
+    /// Einstellungen und Mitglieder eines Raums beobachten: `CoreEvent::RoomDetails`
+    /// und `CoreEvent::RoomMembers`. Ersetzt den vorherigen Raum, `None` beendet es.
+    WatchRoom {
+        room_id: Option<String>,
+    },
+    /// Raumeinstellung ändern; Antwort ist `CoreEvent::RoomChanged`.
+    ChangeRoom {
+        room_id: String,
+        change: RoomChange,
+    },
+    /// Eigenes Profil ändern; Antwort ist `CoreEvent::ProfileChanged`, danach
+    /// folgt bei Erfolg `CoreEvent::Profile`.
+    ChangeProfile {
+        change: ProfileChange,
     },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
@@ -186,6 +210,15 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .finish_non_exhaustive(),
             Self::FetchAvatar { url } => f.debug_struct("FetchAvatar").field("url", url).finish(),
+            Self::WatchRoom { room_id } => f
+                .debug_struct("WatchRoom")
+                .field("room_id", room_id)
+                .finish(),
+            Self::ChangeRoom { room_id, .. } => f
+                .debug_struct("ChangeRoom")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
+            Self::ChangeProfile { .. } => f.write_str("ChangeProfile"),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
@@ -257,6 +290,26 @@ pub enum CoreEvent {
         display_name: Option<String>,
         /// `mxc://`-URI.
         avatar_url: Option<String>,
+    },
+    /// Stand des mit `WatchRoom` beobachteten Raums, auch nach jeder Änderung.
+    RoomDetails(RoomDetails),
+    /// Alle beigetretenen und eingeladenen Mitglieder, wie sie anzuzeigen sind.
+    RoomMembers {
+        room_id: String,
+        members: Vec<Member>,
+    },
+    /// Ausgang von `ChangeRoom`.
+    RoomChanged {
+        room_id: String,
+        change: RoomChange,
+        /// Grund, falls es nicht geklappt hat.
+        error: Option<String>,
+    },
+    /// Ausgang von `ChangeProfile`.
+    ProfileChanged {
+        change: ProfileChange,
+        /// Grund, falls es nicht geklappt hat.
+        error: Option<String>,
     },
     /// Stand der Verschlüsselung dieses Geräts.
     Encryption {
@@ -397,6 +450,91 @@ pub struct RoomSummary {
     pub is_direct: bool,
     pub is_encrypted: bool,
     pub is_invite: bool,
+    /// Trägt die Markierung `m.favourite`.
+    pub is_favourite: bool,
+}
+
+/// Wovon ein Raum benachrichtigt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationMode {
+    All,
+    Mentions,
+    Muted,
+}
+
+/// Änderung an einem Raum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomChange {
+    /// Name und Thema; `None` bleibt, wie es ist.
+    Profile {
+        name: Option<String>,
+        topic: Option<String>,
+    },
+    /// Bilddatei, `None` entfernt das Raumbild.
+    Avatar(Option<PathBuf>),
+    /// `None` folgt wieder der Vorgabe des Kontos.
+    Notifications(Option<NotificationMode>),
+    Favourite(bool),
+    /// Matrix-ID, die eingeladen wird.
+    Invite(String),
+    /// Mitglied entfernen oder dessen Einladung zurückziehen.
+    Remove(String),
+    /// Lässt sich nicht rückgängig machen.
+    EnableEncryption,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomDetails {
+    pub room_id: String,
+    /// Selbst gesetzter Name; ohne ihn ergibt er sich aus den Mitgliedern.
+    pub name: Option<String>,
+    pub topic: Option<String>,
+    /// `mxc://`-URI des Raumbilds selbst, nicht das des Gegenübers.
+    pub avatar_url: Option<String>,
+    /// Direktnachricht mit höchstens einer weiteren Person.
+    pub is_direct: bool,
+    pub is_favourite: bool,
+    /// `None`, solange es nicht bekannt ist.
+    pub is_encrypted: Option<bool>,
+    /// Beigetretene und Eingeladene.
+    pub member_count: u64,
+    /// Was gerade gilt.
+    pub notifications: NotificationMode,
+    /// Was ohne eigene Wahl für diesen Raum gilt.
+    pub default_notifications: NotificationMode,
+    pub rights: RoomRights,
+}
+
+/// Was das eigene Konto in einem Raum ändern darf.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomRights {
+    pub name: bool,
+    pub topic: bool,
+    pub avatar: bool,
+    pub encryption: bool,
+    pub invite: bool,
+}
+
+/// Aufsteigend nach Rechten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MemberRole {
+    Member,
+    Moderator,
+    Admin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub user_id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
+    pub role: MemberRole,
+    /// Eingeladen, aber noch nicht beigetreten.
+    pub is_invited: bool,
+    pub is_own: bool,
+    /// Das eigene Konto darf dieses Mitglied entfernen.
+    pub removable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

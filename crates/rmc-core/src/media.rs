@@ -60,6 +60,19 @@ pub(crate) async fn avatar(client: Client, url: String, events: Events) {
     emit(&events, CoreEvent::Avatar { url, data });
 }
 
+/// Bildformat am Inhalt; nur was die Oberfläche auch zeigen kann.
+pub(crate) fn image_mime(data: &[u8]) -> Option<mime_guess::Mime> {
+    use imagesize::ImageType;
+    use mime_guess::mime;
+    match imagesize::image_type(data).ok()? {
+        ImageType::Png => Some(mime::IMAGE_PNG),
+        ImageType::Jpeg => Some(mime::IMAGE_JPEG),
+        ImageType::Gif => Some(mime::IMAGE_GIF),
+        ImageType::Webp => "image/webp".parse().ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn describe(msgtype: &MessageType) -> Option<Attachment> {
     let number = |value: Option<UInt>| value.map(u64::from);
     let pixels = |value: Option<UInt>| value.and_then(|v| u32::try_from(u64::from(v)).ok());

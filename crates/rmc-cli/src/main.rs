@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use rmc_core::{
-    Command, CoreConfig, CoreEvent, CoreHandle, RoomSummary, Space, TimelineItem, TimelineKind,
-    VerificationState,
+    Command, CoreConfig, CoreEvent, CoreHandle, NotificationMode, RoomChange, RoomSummary, Space,
+    TimelineItem, TimelineKind, VerificationState,
 };
 
 const HELP: &str = "\
@@ -26,6 +26,10 @@ Befehle:
   delete <nr>                     Nachricht für alle löschen
   react <nr> <emoji>              Reaktion setzen oder zurücknehmen
   accept-invite <nr> | leave <nr> Einladung annehmen, Raum verlassen
+  watch [nr]                      Raumeinstellungen beobachten, ohne <nr> beenden
+  room-name|room-topic <nr> <text>, room-avatar <nr> [pfad]
+  notify <nr> all|mentions|mute|default, favourite <nr> on|off
+  invite|kick <nr> <matrix-id>, encrypt <nr>
   spaces                          Spaces anzeigen
   thumb <nr> | save <nr> <pfad>   Vorschau laden, Anhang speichern
   file <pfad>                     Datei senden
@@ -114,6 +118,11 @@ fn main() {
                 "accept-invite" => {
                     room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
                 }
+                "watch" => Some(Command::WatchRoom {
+                    room_id: room_id(&view, rest),
+                }),
+                "room-name" | "room-topic" | "room-avatar" | "notify" | "favourite" | "invite"
+                | "kick" | "encrypt" => change_room(&view, verb, rest),
                 "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
                 "delete" => item_key(&view, rest)
                     .map(|(room_id, key)| Command::DeleteMessage { room_id, key }),
@@ -217,6 +226,37 @@ fn room_id(view: &View, number: &str) -> Option<String> {
     Some(view.rooms.get(number.parse::<usize>().ok()?)?.id.clone())
 }
 
+/// `<Nr> <Wert>` als Änderung an einem Raum.
+fn change_room(view: &View, verb: &str, rest: &str) -> Option<Command> {
+    let (number, value) = rest.split_once(' ').unwrap_or((rest, ""));
+    let change = match (verb, value) {
+        ("encrypt", _) => RoomChange::EnableEncryption,
+        ("room-topic", _) => RoomChange::Profile {
+            name: None,
+            topic: Some(value.into()),
+        },
+        ("room-avatar", "") => RoomChange::Avatar(None),
+        ("room-avatar", _) => RoomChange::Avatar(Some(value.into())),
+        ("favourite", "on" | "off") => RoomChange::Favourite(value == "on"),
+        ("notify", "all") => RoomChange::Notifications(Some(NotificationMode::All)),
+        ("notify", "mentions") => RoomChange::Notifications(Some(NotificationMode::Mentions)),
+        ("notify", "mute") => RoomChange::Notifications(Some(NotificationMode::Muted)),
+        ("notify", "default") => RoomChange::Notifications(None),
+        (_, "") => return None,
+        ("room-name", _) => RoomChange::Profile {
+            name: Some(value.into()),
+            topic: None,
+        },
+        ("invite", _) => RoomChange::Invite(value.into()),
+        ("kick", _) => RoomChange::Remove(value.into()),
+        _ => return None,
+    };
+    Some(Command::ChangeRoom {
+        room_id: room_id(view, number)?,
+        change,
+    })
+}
+
 fn item_key(view: &View, number: &str) -> Option<(String, String)> {
     let item = view.timeline.get(number.parse::<usize>().ok()?)?;
     Some((view.open.clone()?, item.key.clone()))
@@ -256,6 +296,28 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::RoomPermissions { delete_others, .. } => {
             println!("* Fremde Nachrichten löschen: {delete_others}");
         }
+        CoreEvent::RoomDetails(details) => println!("* {details:#?}"),
+        CoreEvent::RoomMembers { members, .. } => {
+            println!("* Mitglieder: {}", members.len());
+            for member in members.iter().take(50) {
+                println!(
+                    "    {} {} {:?}{}{}",
+                    member.name,
+                    member.user_id,
+                    member.role,
+                    if member.is_invited { " eingeladen" } else { "" },
+                    if member.removable { " entfernbar" } else { "" },
+                );
+            }
+        }
+        CoreEvent::RoomChanged { change, error, .. } => match error {
+            Some(error) => println!("! {change:?}: {error}"),
+            None => println!("* Geändert: {change:?}"),
+        },
+        CoreEvent::ProfileChanged { change, error } => match error {
+            Some(error) => println!("! {change:?}: {error}"),
+            None => println!("* Profil geändert: {change:?}"),
+        },
         CoreEvent::Error { message } => println!("! {message}"),
         CoreEvent::Spaces(spaces) => {
             println!("* Spaces: {}", spaces.len());

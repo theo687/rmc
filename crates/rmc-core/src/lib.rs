@@ -14,6 +14,7 @@ mod markdown;
 mod media;
 mod mentions;
 mod notify;
+mod room_details;
 mod rooms;
 mod search;
 mod spaces;
