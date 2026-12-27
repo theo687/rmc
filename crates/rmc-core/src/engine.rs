@@ -1,0 +1,341 @@
+//! Die Schleife des Kerns: nimmt Aufträge an und verwaltet die Sitzung.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::{Client, SessionChange};
+use matrix_sdk_ui::sync_service::{State, SyncService};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinSet;
+
+use crate::store::{self, SavedSession};
+use crate::timeline::OpenRoom;
+use crate::{Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, rooms};
+
+pub(crate) type Events = UnboundedSender<CoreEvent>;
+
+pub(crate) fn emit(events: &Events, event: CoreEvent) {
+    // Ohne Empfänger gibt es niemanden, dem man den Fehler melden könnte.
+    let _ = events.send(event);
+}
+
+pub(crate) fn report(events: &Events, context: &str, error: impl std::fmt::Display) {
+    emit(
+        events,
+        CoreEvent::Error {
+            message: format!("{context}: {error}"),
+        },
+    );
+}
+
+/// Alles, was nur während einer Anmeldung existiert.
+struct Active {
+    client: Client,
+    sync: Arc<SyncService>,
+    open_rooms: HashMap<String, OpenRoom>,
+    /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
+    tasks: JoinSet<()>,
+}
+
+impl Active {
+    async fn stop(mut self) -> Client {
+        self.tasks.shutdown().await;
+        self.open_rooms.clear();
+        self.sync.stop().await;
+        self.client
+    }
+}
+
+pub(crate) async fn run(
+    config: CoreConfig,
+    mut commands: UnboundedReceiver<Command>,
+    events: Events,
+) {
+    let mut active: Option<Active> = None;
+    let (expired_tx, mut expired) = tokio::sync::mpsc::unbounded_channel::<()>();
+
+    loop {
+        let command = tokio::select! {
+            command = commands.recv() => command,
+            Some(()) = expired.recv() => {
+                if let Some(session) = active.take() {
+                    drop(session.stop().await);
+                    if let Err(error) = store::clear(&config.data_dir) {
+                        report(&events, "Lokale Daten nicht gelöscht", error);
+                    }
+                    report(&events, "Abgemeldet", "das Zugriffstoken ist nicht mehr gültig");
+                    sign_out_events(&events);
+                }
+                continue;
+            }
+        };
+
+        match command {
+            None | Some(Command::Shutdown) => break,
+            Some(Command::Login {
+                homeserver,
+                username,
+                password,
+            }) => {
+                if active.is_some() {
+                    report(&events, "Anmeldung", "es besteht bereits eine Sitzung");
+                    continue;
+                }
+                emit(&events, CoreEvent::Session(SessionState::LoggingIn));
+                let result = async {
+                    let client = login(&config, &homeserver, &username, &password).await?;
+                    activate(client, &events, &expired_tx).await
+                };
+                active = finish_sign_in(result.await, "Anmeldung fehlgeschlagen", &events);
+            }
+            Some(Command::RestoreSession) => {
+                if active.is_some() {
+                    continue;
+                }
+                let result = async {
+                    match restore(&config).await? {
+                        Some(client) => activate(client, &events, &expired_tx).await.map(Some),
+                        None => Ok(None),
+                    }
+                };
+                match result.await {
+                    Ok(Some(session)) => {
+                        active = finish_sign_in(Ok(session), "", &events);
+                    }
+                    Ok(None) => emit(&events, CoreEvent::Session(SessionState::LoggedOut)),
+                    Err(error) => {
+                        active =
+                            finish_sign_in(Err(error), "Sitzung nicht wiederhergestellt", &events);
+                    }
+                }
+            }
+            Some(Command::Logout) => {
+                let Some(session) = active.take() else {
+                    continue;
+                };
+                let client = session.stop().await;
+                if let Err(error) = client.logout().await {
+                    report(&events, "Abmeldung am Server fehlgeschlagen", error);
+                }
+                drop(client);
+                if let Err(error) = store::clear(&config.data_dir) {
+                    report(&events, "Lokale Daten nicht gelöscht", error);
+                }
+                sign_out_events(&events);
+            }
+            Some(command) => {
+                let Some(session) = active.as_mut() else {
+                    report(&events, "Nicht angemeldet", format!("{command:?}"));
+                    continue;
+                };
+                if let Err(error) = room_command(session, command, &events).await {
+                    report(&events, "Raumaktion fehlgeschlagen", format!("{error:#}"));
+                }
+            }
+        }
+    }
+
+    if let Some(session) = active {
+        session.stop().await;
+    }
+}
+
+/// Leert die Raumliste der Oberfläche und meldet die Abmeldung.
+fn sign_out_events(events: &Events) {
+    emit(events, CoreEvent::RoomList(vec![ListDiff::Clear]));
+    emit(events, CoreEvent::Session(SessionState::LoggedOut));
+}
+
+fn finish_sign_in(result: Result<Active>, context: &str, events: &Events) -> Option<Active> {
+    match result {
+        Ok(session) => {
+            let user_id = session
+                .client
+                .user_id()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            emit(
+                events,
+                CoreEvent::Session(SessionState::LoggedIn { user_id }),
+            );
+            Some(session)
+        }
+        Err(error) => {
+            report(events, context, format!("{error:#}"));
+            emit(events, CoreEvent::Session(SessionState::LoggedOut));
+            None
+        }
+    }
+}
+
+async fn build_client(config: &CoreConfig, homeserver: &str) -> Result<Client> {
+    Client::builder()
+        .server_name_or_homeserver_url(homeserver)
+        .sqlite_store(store::sdk_store(&config.data_dir), None)
+        .build()
+        .await
+        .context("Homeserver nicht erreichbar")
+}
+
+async fn login(
+    config: &CoreConfig,
+    homeserver: &str,
+    username: &str,
+    password: &str,
+) -> Result<Client> {
+    if store::load(&config.data_dir)?.is_some() {
+        bail!(
+            "Es liegt eine gespeicherte Sitzung vor. Bitte zuerst wiederherstellen und abmelden."
+        );
+    }
+    // Reste eines früheren Versuchs gehören zu einem anderen Gerät.
+    store::clear(&config.data_dir)?;
+    let client = build_client(config, homeserver).await?;
+    client
+        .matrix_auth()
+        .login_username(username, password)
+        .initial_device_display_name("Rust Matrix Client")
+        .await?;
+    let session = client
+        .matrix_auth()
+        .session()
+        .ok_or_else(|| anyhow!("keine Sitzung nach der Anmeldung"))?;
+    store::save(
+        &config.data_dir,
+        &SavedSession {
+            homeserver: client.homeserver().to_string(),
+            session,
+        },
+    )?;
+    Ok(client)
+}
+
+async fn restore(config: &CoreConfig) -> Result<Option<Client>> {
+    let Some(saved) = store::load(&config.data_dir)? else {
+        return Ok(None);
+    };
+    let client = build_client(config, &saved.homeserver).await?;
+    client.restore_session(saved.session).await?;
+    Ok(Some(client))
+}
+
+async fn activate(
+    client: Client,
+    events: &Events,
+    expired: &UnboundedSender<()>,
+) -> Result<Active> {
+    let mut tasks = JoinSet::new();
+
+    let mut session_changes = client.subscribe_to_session_changes();
+    let expired = expired.clone();
+    tasks.spawn(async move {
+        loop {
+            match session_changes.recv().await {
+                Ok(SessionChange::UnknownToken(_)) => {
+                    let _ = expired.send(());
+                }
+                Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let sync = Arc::new(
+        SyncService::builder(client.clone())
+            .with_offline_mode()
+            .build()
+            .await?,
+    );
+    tasks.spawn(supervise_sync(client.clone(), sync.clone(), events.clone()));
+    tasks.spawn(rooms::watch(sync.room_list_service(), events.clone()));
+    sync.start().await;
+
+    Ok(Active {
+        client,
+        sync,
+        open_rooms: HashMap::new(),
+        tasks,
+    })
+}
+
+/// Meldet den Sync-Zustand und startet den Sync nach Fehlern neu.
+async fn supervise_sync(client: Client, sync: Arc<SyncService>, events: Events) {
+    let mut states = sync.state();
+    let mut state = states.get();
+    loop {
+        let mapped = match &state {
+            State::Idle | State::Terminated => SyncState::Idle,
+            State::Running => SyncState::Running,
+            State::Offline => SyncState::Offline,
+            State::Error(_) => SyncState::Error,
+        };
+        emit(&events, CoreEvent::Sync(mapped));
+        match state {
+            State::Running => {
+                // Nach Netzfehlern hält die Sendewarteschlange an.
+                client.send_queue().set_enabled(true).await;
+            }
+            State::Error(error) => {
+                report(&events, "Sync", error);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                sync.start().await;
+            }
+            _ => {}
+        }
+        match states.next().await {
+            Some(next) => state = next,
+            None => break,
+        }
+    }
+}
+
+async fn room_command(session: &mut Active, command: Command, events: &Events) -> Result<()> {
+    match command {
+        Command::OpenRoom { room_id } => {
+            if !session.open_rooms.contains_key(&room_id) {
+                let room = OpenRoom::open(
+                    &session.client,
+                    &session.sync.room_list_service(),
+                    &room_id,
+                    events.clone(),
+                )
+                .await?;
+                session.open_rooms.insert(room_id, room);
+            }
+        }
+        Command::CloseRoom { room_id } => {
+            if let Some(room) = session.open_rooms.remove(&room_id) {
+                session
+                    .sync
+                    .room_list_service()
+                    .remove_room_subscriptions(&[room.room_id()]);
+            }
+        }
+        Command::PaginateBack { room_id, count } => {
+            open_room(session, &room_id)?.paginate_back(count, events.clone());
+        }
+        Command::SendText {
+            room_id,
+            body,
+            reply_to,
+        } => {
+            open_room(session, &room_id)?
+                .send_text(body, reply_to)
+                .await?;
+        }
+        Command::Login { .. } | Command::RestoreSession | Command::Logout | Command::Shutdown => {
+            unreachable!("wird in `run` behandelt")
+        }
+    }
+    Ok(())
+}
+
+fn open_room<'a>(session: &'a Active, room_id: &str) -> Result<&'a OpenRoom> {
+    session
+        .open_rooms
+        .get(room_id)
+        .ok_or_else(|| anyhow!("Raum {room_id} ist nicht geöffnet"))
+}

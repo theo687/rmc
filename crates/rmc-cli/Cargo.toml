@@ -10,3 +10,4 @@ publish.workspace = true
 
 [dependencies]
 rmc-core.workspace = true
+rpassword = "7"

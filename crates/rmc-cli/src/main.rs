@@ -1,5 +1,206 @@
 //! Headless-Testwerkzeug für rmc-core.
+//!
+//! Liest Befehle zeilenweise von stdin und gibt die Ereignisse des Kerns aus.
+
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+use rmc_core::{
+    Command, CoreConfig, CoreEvent, CoreHandle, RoomSummary, TimelineItem, TimelineKind,
+};
+
+const HELP: &str = "\
+Befehle:
+  login <homeserver> <benutzer>   Passwort aus RMC_PASSWORD oder Abfrage
+  restore                         gespeicherte Sitzung laden
+  rooms                           Raumliste anzeigen
+  open <nr|raum-id>               Raum öffnen
+  show                            Timeline des offenen Raums anzeigen
+  more                            ältere Nachrichten laden
+  send <text>                     Nachricht senden
+  reply <nr> <text>               auf die Nachricht <nr> antworten
+  close                           Raum schließen
+  logout                          abmelden und lokale Daten löschen
+  quit                            beenden";
+
+#[derive(Default)]
+struct View {
+    rooms: Vec<RoomSummary>,
+    open: Option<String>,
+    timeline: Vec<TimelineItem>,
+}
 
 fn main() {
-    println!("rmc-cli {}", env!("CARGO_PKG_VERSION"));
+    let mut args = std::env::args().skip(1);
+    let data_dir = match (args.next().as_deref(), args.next()) {
+        (Some("--data-dir"), Some(dir)) => PathBuf::from(dir),
+        (None, _) => PathBuf::from(".rmc-data"),
+        _ => {
+            eprintln!("Aufruf: rmc-cli [--data-dir <verzeichnis>]\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
+
+    let (core, mut events) = rmc_core::start(CoreConfig { data_dir });
+    let view = Arc::new(Mutex::new(View::default()));
+    let printer = thread::spawn({
+        let view = view.clone();
+        move || {
+            while let Some(event) = events.blocking_recv() {
+                handle(
+                    &mut view.lock().unwrap_or_else(PoisonError::into_inner),
+                    event,
+                );
+            }
+        }
+    });
+
+    println!("{HELP}");
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
+        let command = match verb {
+            "" => continue,
+            "quit" => break,
+            "login" => login(rest),
+            "restore" => Some(Command::RestoreSession),
+            "logout" => Some(Command::Logout),
+            "rooms" => {
+                print_rooms(&view.rooms);
+                continue;
+            }
+            "show" => {
+                view.timeline.iter().enumerate().for_each(print_item);
+                continue;
+            }
+            "open" => open(&core, &mut view, rest),
+            "close" => view.open.take().map(|room_id| {
+                view.timeline.clear();
+                Command::CloseRoom { room_id }
+            }),
+            "more" => view
+                .open
+                .clone()
+                .map(|room_id| Command::PaginateBack { room_id, count: 20 }),
+            "send" if !rest.is_empty() => send(&view, rest, None),
+            "reply" => rest.split_once(' ').and_then(|(number, body)| {
+                let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+                send(&view, body, Some(item.key.clone()))
+            }),
+            _ => None,
+        };
+        match command {
+            Some(command) => {
+                core.send(command);
+            }
+            None => println!("{HELP}"),
+        }
+    }
+
+    core.send(Command::Shutdown);
+    let _ = printer.join();
+}
+
+fn login(rest: &str) -> Option<Command> {
+    let (homeserver, username) = rest.split_once(' ')?;
+    let password = match std::env::var("RMC_PASSWORD") {
+        Ok(password) => password,
+        Err(_) => rpassword::prompt_password("Passwort: ").ok()?,
+    };
+    Some(Command::Login {
+        homeserver: homeserver.into(),
+        username: username.into(),
+        password,
+    })
+}
+
+fn open(core: &CoreHandle, view: &mut View, rest: &str) -> Option<Command> {
+    let room_id = match rest.parse::<usize>() {
+        Ok(number) => view.rooms.get(number)?.id.clone(),
+        Err(_) if rest.starts_with('!') => rest.to_owned(),
+        Err(_) => return None,
+    };
+    if view.open.as_ref() != Some(&room_id) {
+        if let Some(previous) = view.open.replace(room_id.clone()) {
+            core.send(Command::CloseRoom { room_id: previous });
+        }
+        view.timeline.clear();
+    }
+    Some(Command::OpenRoom { room_id })
+}
+
+fn send(view: &View, body: &str, reply_to: Option<String>) -> Option<Command> {
+    Some(Command::SendText {
+        room_id: view.open.clone()?,
+        body: body.into(),
+        reply_to,
+    })
+}
+
+fn handle(view: &mut View, event: CoreEvent) {
+    match event {
+        CoreEvent::Session(state) => println!("* Sitzung: {state:?}"),
+        CoreEvent::Sync(state) => println!("* Sync: {state:?}"),
+        CoreEvent::RoomList(diffs) => {
+            diffs
+                .into_iter()
+                .for_each(|diff| diff.apply(&mut view.rooms));
+            println!("* Raumliste: {} Räume", view.rooms.len());
+        }
+        CoreEvent::Timeline { room_id, diffs } if view.open.as_ref() == Some(&room_id) => {
+            diffs
+                .into_iter()
+                .for_each(|diff| diff.apply(&mut view.timeline));
+            println!("* Timeline: {} Einträge", view.timeline.len());
+            view.timeline.iter().enumerate().for_each(print_item);
+        }
+        CoreEvent::Timeline { .. } => {}
+        CoreEvent::Pagination {
+            loading,
+            reached_start,
+            ..
+        } => println!("* Blättern: lädt={loading} Anfang erreicht={reached_start}"),
+        CoreEvent::Error { message } => println!("! {message}"),
+    }
+}
+
+fn print_rooms(rooms: &[RoomSummary]) {
+    for (number, room) in rooms.iter().enumerate() {
+        println!(
+            "{number:>3}  {}{}  [{} ungelesen]  {}",
+            if room.is_encrypted { "🔒 " } else { "" },
+            room.name,
+            room.unread,
+            room.last_message.as_deref().unwrap_or(""),
+        );
+    }
+}
+
+fn print_item((number, item): (usize, &TimelineItem)) {
+    let text = match &item.kind {
+        TimelineKind::Message(message) => {
+            let reply = message
+                .reply_to
+                .as_ref()
+                .map(|to| format!("(zu {}: {}) ", to.sender_name, to.body))
+                .unwrap_or_default();
+            let edited = if message.edited { " (bearbeitet)" } else { "" };
+            let reactions: String = message
+                .reactions
+                .iter()
+                .map(|r| format!(" {}×{}", r.key, r.count))
+                .collect();
+            format!(
+                "{}: {reply}{}{edited}{reactions} [{:?}]",
+                message.sender_name, message.body, message.send_state
+            )
+        }
+        TimelineKind::DayDivider { timestamp_ms } => format!("--- Tag {timestamp_ms} ---"),
+        TimelineKind::ReadMarker => "--- gelesen bis hier ---".into(),
+        TimelineKind::Notice { text } => format!("({text})"),
+    };
+    println!("{number:>3}  {text}");
 }
