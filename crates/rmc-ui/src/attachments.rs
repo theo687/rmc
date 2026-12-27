@@ -71,6 +71,16 @@ impl Thumbnails {
     }
 }
 
+/// Der Kern stellt dem Text `[Bild]`, `[Datei]` usw. voran. Ohne eigene
+/// Bildunterschrift steht darin nur der Dateiname, den der Anhang schon zeigt.
+pub(crate) fn is_only_file_name(body: &str, attachment: &Attachment) -> bool {
+    let body = ["[Bild] ", "[Datei] ", "[Audio] ", "[Video] "]
+        .iter()
+        .find_map(|prefix| body.strip_prefix(prefix))
+        .unwrap_or(body);
+    body == attachment.filename
+}
+
 /// Erkennt das Format am Inhalt. SVG wird bewusst nicht dargestellt.
 fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
     match bytes {

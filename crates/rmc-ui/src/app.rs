@@ -527,7 +527,7 @@ pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
                 move |window, cx| cx.new(|cx| AppView::new(send, window, cx))
             });
             cx.spawn(async move |cx| {
-                let (_, view) = match window.await {
+                let (handle, view) = match window.await {
                     Ok(opened) => opened,
                     Err(error) => {
                         eprintln!("Fenster konnte nicht geöffnet werden: {error:#}");
@@ -538,6 +538,10 @@ pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
                 send(Command::RestoreSession);
                 while let Some(event) = events.recv().await {
                     view.update(cx, |view, cx| view.handle_event(event, cx));
+                    // Schlägt nur fehl, wenn das Fenster schon geschlossen ist.
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.follow_accepted_invite(window, cx));
+                    });
                 }
             })
             .detach();

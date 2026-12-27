@@ -29,6 +29,20 @@ impl AppView {
             let seed = id.clone().unwrap_or_else(|| "all".to_owned());
             let size = if level == 0 { px(40.) } else { px(30.) };
             let tooltip = SharedString::from(name.clone());
+            // "#" statt eines Buchstabens, damit "Alle Räume" nicht wie ein Space aussieht.
+            let face = match &id {
+                Some(_) => avatar(&seed, &name, size).into_any_element(),
+                None => div()
+                    .size(size)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(cx.theme().muted)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("#")
+                    .into_any_element(),
+            };
             div()
                 .id(SharedString::from(format!("space-{seed}")))
                 .p_0p5()
@@ -40,7 +54,7 @@ impl AppView {
                     transparent_black()
                 })
                 .cursor_pointer()
-                .child(avatar(&seed, &name, size))
+                .child(face)
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.space = id.clone();
@@ -74,9 +88,21 @@ impl AppView {
     }
 
     pub(crate) fn accept_invite(&mut self, room_id: String, cx: &mut Context<Self>) {
+        // `invite` bleibt gesetzt, damit der Raum nach dem Beitritt geöffnet wird.
         (self.send)(Command::AcceptInvite { room_id });
-        self.invite = None;
         cx.notify();
+    }
+
+    /// Öffnet die ausgewählte Einladung, sobald daraus ein Raum geworden ist.
+    pub(crate) fn follow_accepted_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let joined = self.invite.as_ref().filter(|id| {
+            self.rooms
+                .iter()
+                .any(|room| room.id == **id && !room.is_invite)
+        });
+        if let Some(room_id) = joined.cloned() {
+            self.open_room(room_id, window, cx);
+        }
     }
 
     /// Verlässt einen Raum oder lehnt eine Einladung ab.

@@ -10,6 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use rmc_core::{AttachmentKind, Message, SendState, TimelineItem, TimelineKind};
 
+use crate::attachments::is_only_file_name;
 use crate::{
     app::{AppView, ReplyTarget},
     format,
@@ -301,7 +302,7 @@ impl AppView {
         let show_body = message
             .attachment
             .as_ref()
-            .is_none_or(|attachment| attachment.filename != message.body);
+            .is_none_or(|attachment| !is_only_file_name(&message.body, attachment));
 
         div()
             .id(key.clone())
