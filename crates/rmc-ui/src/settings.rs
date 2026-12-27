@@ -452,6 +452,11 @@ impl AppView {
             SyncState::Offline => "Offline",
             SyncState::Error => "Synchronisation gestört",
         };
+        // Mit Anzeigenamen stünde die Nutzer-ID sonst nirgends.
+        let connection = match &self.profile.0 {
+            Some(_) => format!("{user_id} · {connection}"),
+            None => connection.to_owned(),
+        };
         let account = div()
             .flex()
             .items_center()
@@ -482,6 +487,7 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .truncate()
                             .type_scale(TEXT_SMALL)
                             .text_color(c.muted)
                             .child(connection),
@@ -569,13 +575,13 @@ impl AppView {
                         })),
                     ),
             )
+            .child(hairline(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .child(
-            .child(hairline(cx))
                         div().size_full().overflow_y_scrollbar().child(
                             div().w_full().flex().justify_center().child(
                                 div()
