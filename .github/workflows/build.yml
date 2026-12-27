@@ -1,0 +1,118 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Statische C-Laufzeit: die .exe startet ohne installiertes VC++-Redistributable.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64
+            os: windows-latest
+          - name: linux-x86_64
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux-Abhängigkeiten installieren
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake pkg-config \
+            libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev \
+            libsqlite3-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
+
+      # Version aus rust-toolchain.toml, falls vorhanden, sonst aktuelles stable.
+      - name: Rust einrichten
+        shell: bash
+        run: |
+          if [ -f rust-toolchain.toml ]; then
+            rustup toolchain install
+          else
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Release-Build
+        run: cargo build --workspace --release --locked
+
+      - name: Programme einsammeln
+        shell: bash
+        run: |
+          mkdir -p dist
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          found=0
+          for bin in rmc-desktop rmc-cli; do
+            if [ -f "target/release/$bin$ext" ]; then
+              cp "target/release/$bin$ext" dist/
+              found=1
+            fi
+          done
+          if [ "$found" = 0 ]; then
+            echo "Keine ausführbare Datei in target/release gefunden." >&2
+            exit 1
+          fi
+          cp LICENSE dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-matrix-client-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release veröffentlichen
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Archive erzeugen und Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd artifacts/rust-matrix-client-windows-x86_64 && zip -r "$GITHUB_WORKSPACE/rust-matrix-client-windows-x86_64.zip" .)
+          chmod +x artifacts/rust-matrix-client-linux-x86_64/rmc-*
+          tar -czf rust-matrix-client-linux-x86_64.tar.gz -C artifacts/rust-matrix-client-linux-x86_64 .
+          gh release create "$TAG" --verify-tag --generate-notes --prerelease \
+            rust-matrix-client-windows-x86_64.zip \
+            rust-matrix-client-linux-x86_64.tar.gz
