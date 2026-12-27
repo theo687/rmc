@@ -12,6 +12,8 @@ mod search;
 mod settings;
 mod spaces;
 pub mod state;
+mod theme;
 mod timeline;
+mod widgets;
 
 pub use app::{CommandSink, run};

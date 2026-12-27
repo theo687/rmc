@@ -2,14 +2,16 @@
 
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 use rmc_core::{Attachment, AttachmentKind, Command};
 
-use crate::app::AppView;
+use crate::{
+    app::AppView,
+    theme::{TEXT_CAPTION, TEXT_LABEL},
+    widgets::icon_button,
+};
 
 /// Höchstzahl gehaltener Vorschaubilder.
 const THUMBNAIL_LIMIT: usize = 40;
@@ -158,10 +160,14 @@ impl AppView {
         attachment: &Attachment,
         cx: &mut Context<Self>,
     ) -> Div {
-        let previewable = matches!(
-            attachment.kind,
-            AttachmentKind::Image | AttachmentKind::Video
-        );
+        let theme = cx.theme();
+        let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius);
+        let (icon, kind, previewable) = match attachment.kind {
+            AttachmentKind::Image => (IconName::Image, "Bild", true),
+            AttachmentKind::Video => (IconName::Film, "Video", true),
+            AttachmentKind::Audio => (IconName::Music, "Audio", false),
+            AttachmentKind::File => (IconName::FileText, "Datei", false),
+        };
         let preview = previewable.then(|| {
             let (width, height) = preview_size(attachment.width, attachment.height);
             let image = self
@@ -171,24 +177,22 @@ impl AppView {
                 .and_then(|t| t.image.clone());
             let frame = div()
                 .w(px(width))
+                .max_w_full()
                 .h(px(height))
-                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius)
                 .overflow_hidden()
-                .bg(cx.theme().muted);
+                .bg(theme.muted);
             match image {
-                Some(image) => frame.child(img(image).size_full()),
-                None => frame,
+                Some(image) => frame.child(img(image).size_full().rounded(radius)),
+                None => frame.child(Icon::new(icon).with_size(px(24.)).text_color(muted)),
             }
         });
-        let kind = match attachment.kind {
-            AttachmentKind::Image => "Bild",
-            AttachmentKind::Video => "Video",
-            AttachmentKind::Audio => "Audio",
-            AttachmentKind::File => "Datei",
-        };
-        let label = match attachment.size {
-            Some(size) => format!("{kind}: {} ({})", attachment.filename, file_size(size)),
-            None => format!("{kind}: {}", attachment.filename),
+        let details = match attachment.size {
+            Some(size) => format!("{kind} · {}", file_size(size)),
+            None => kind.to_owned(),
         };
         let (save_key, name) = (key.to_owned(), attachment.filename.clone());
 
@@ -196,23 +200,61 @@ impl AppView {
             .flex()
             .flex_col()
             .items_start()
-            .gap_1()
+            .gap_1p5()
+            .py_1()
             .children(preview)
             .child(
                 div()
+                    .w(px(320.))
+                    .max_w_full()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .child(div().text_color(cx.theme().muted_foreground).child(label))
+                    .gap_3()
+                    .p_2()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .bg(theme.popover)
                     .child(
-                        Button::new(SharedString::from(format!("save-{key}")))
-                            .ghost()
-                            .xsmall()
-                            .label("Speichern")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save_attachment(save_key.clone(), &name, cx);
-                            })),
+                        div()
+                            .flex_none()
+                            .size(px(36.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .bg(theme.primary.opacity(0.14))
+                            .child(Icon::new(icon).with_size(px(18.)).text_color(theme.primary)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(TEXT_LABEL)
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(attachment.filename.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(TEXT_CAPTION)
+                                    .line_height(px(16.))
+                                    .text_color(muted)
+                                    .child(details),
+                            ),
+                    )
+                    .child(
+                        icon_button(
+                            SharedString::from(format!("save-{key}")),
+                            IconName::Download,
+                            "Speichern unter…",
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.save_attachment(save_key.clone(), &name, cx);
+                        })),
                     ),
             )
     }

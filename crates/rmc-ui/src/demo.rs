@@ -4,6 +4,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -35,6 +36,61 @@ const BODIES: [&str; 6] = [
     "Zeile eins\nZeile zwei\nZeile drei",
     "https://matrix.org",
 ];
+
+/// Letzte Nachricht und ihr Alter in Minuten je Raum.
+const PREVIEWS: [&str; 6] = [
+    "Kurzes Update.",
+    "@du bringst du wieder den Kuchen mit? 🍰",
+    "Das neue Gehäuse passt perfekt.",
+    "Neuer Artikel zum Thema, sehr lesenswert.",
+    "Zeile eins\nZeile zwei",
+    "Bis morgen!",
+];
+const AGES: [u64; 6] = [1, 5, 95, 1500, 4400, 21_000];
+
+/// Gespräch für die übrigen Räume: Absender (`d` bist du), Minuten vor jetzt, Text.
+const CONVERSATION: [(&str, u64, &str); 13] = [
+    (
+        "anna",
+        1512,
+        "Guten Morgen! Ich habe die Notizen vom Treffen aufgeräumt.",
+    ),
+    (
+        "anna",
+        1511,
+        "Der Bericht hängt hier dran, schaut gern noch mal drüber.",
+    ),
+    ("ben", 1495, "Danke dir! Lese ich heute Nachmittag."),
+    (
+        "d",
+        1490,
+        "Sieht gut aus. Bei Punkt 3 fehlt mir noch eine Zahl, die trage ich nach.",
+    ),
+    (
+        "clara",
+        74,
+        "Kleines Update vom Wochenende: Wir waren oben am See und hatten den \
+      ganzen Weg für uns. Falls ihr im Frühjahr Zeit habt, sollten wir das zusammen \
+      wiederholen. Mit dem Zug ist man in gut zwei Stunden dort.",
+    ),
+    ("clara", 73, "[Bild] see.jpg"),
+    ("ben", 70, "Oh wie schön 😍 Ich bin dabei!"),
+    (
+        "d",
+        66,
+        "Ich auch. Vorschläge:\n1. letztes Märzwochenende\n2. Ostern\n3. einfach spontan",
+    ),
+    ("anna", 58, "Ostern klappt bei mir nicht, sonst alles."),
+    (
+        "ben",
+        12,
+        "Dann nehmen wir das Märzwochenende. Ich schaue nach Zügen.",
+    ),
+    ("ben", 11, "https://matrix.org"),
+    ("anna", 6, "Perfekt, danke fürs Kümmern!"),
+    ("anna", 5, "@du bringst du wieder den Kuchen mit? 🍰"),
+];
+const DEMO_IMAGE: &[u8] = include_bytes!("../assets/demo.jpg");
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -88,6 +144,95 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
     }
 }
 
+/// Gespräch mit Tagen, Lesemarke, Hinweis, Antwort, Bild und Datei.
+fn conversation(room: &str, now: u64) -> Vec<TimelineItem> {
+    let item = |key: &str, kind| TimelineItem {
+        key: format!("{room}-{key}"),
+        kind,
+    };
+    let at = |minutes: u64| now - minutes * 60_000;
+    let mut items = vec![
+        item(
+            "tag-1",
+            TimelineKind::DayDivider {
+                timestamp_ms: at(1512),
+            },
+        ),
+        item(
+            "hinweis",
+            TimelineKind::Notice {
+                text: "Clara ist dem Raum beigetreten".into(),
+            },
+        ),
+    ];
+    for (index, (sender, minutes, body)) in CONVERSATION.into_iter().enumerate() {
+        match index {
+            4 => items.push(item(
+                "tag-2",
+                TimelineKind::DayDivider {
+                    timestamp_ms: at(minutes),
+                },
+            )),
+            9 => items.push(item("gelesen", TimelineKind::ReadMarker)),
+            _ => {}
+        }
+        let (sender_id, sender_name) = match sender {
+            "anna" => ("@anna:demo", "Anna"),
+            "ben" => ("@ben:demo", "Ben"),
+            "clara" => ("@clara:demo", "Clara"),
+            _ => ("@du:demo", "Du"),
+        };
+        let reaction = |key: &str, count, mine| Reaction {
+            key: key.into(),
+            count,
+            mine,
+        };
+        let is_own = sender == "d";
+        items.push(item(
+            &index.to_string(),
+            TimelineKind::Message(Message {
+                sender_id: sender_id.into(),
+                sender_name: sender_name.into(),
+                body: body.into(),
+                timestamp_ms: at(minutes),
+                is_own,
+                edited: index == 7,
+                editable: is_own,
+                send_state: SendState::Sent,
+                reactions: match index {
+                    5 => vec![reaction("❤️", 3, true), reaction("🏔️", 1, false)],
+                    9 => vec![reaction("👍", 2, false)],
+                    _ => Vec::new(),
+                },
+                reply_to: (index == 8).then(|| ReplyPreview {
+                    sender_name: "Du".into(),
+                    body: "Ich auch. Vorschläge:".into(),
+                }),
+                attachment: match index {
+                    1 => Some(Attachment {
+                        kind: AttachmentKind::File,
+                        filename: "Bericht.pdf".into(),
+                        mime: Some("application/pdf".into()),
+                        size: Some(482_000),
+                        width: None,
+                        height: None,
+                    }),
+                    5 => Some(Attachment {
+                        kind: AttachmentKind::Image,
+                        filename: "see.jpg".into(),
+                        mime: Some("image/jpeg".into()),
+                        size: Some(DEMO_IMAGE.len() as u64),
+                        width: Some(720),
+                        height: Some(440),
+                    }),
+                    _ => None,
+                },
+            }),
+        ));
+    }
+    items
+}
+
 fn rooms() -> Vec<RoomSummary> {
     let now = now_ms();
     ROOMS
@@ -99,8 +244,8 @@ fn rooms() -> Vec<RoomSummary> {
             avatar_url: None,
             unread: if index == 1 { 4 } else { u64::from(index == 3) },
             mentions: u64::from(index == 1),
-            last_message: Some(BODIES[index].into()),
-            last_activity_ms: Some(now - index as u64 * 60_000),
+            last_message: Some(PREVIEWS[index].into()),
+            last_activity_ms: Some(now - AGES[index] * 60_000),
             is_direct: *name == "Anna",
             is_encrypted: index.is_multiple_of(2),
             is_invite: false,
@@ -212,15 +357,14 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         Command::RestoreSession | Command::Login { .. } => login(),
         Command::Logout => vec![CoreEvent::Session(SessionState::LoggedOut)],
         Command::OpenRoom { room_id } => {
-            let count = if room_id == ROOMS[0].0 {
-                LOAD_TEST_MESSAGES
-            } else {
-                40
-            };
             let now = now_ms();
-            let values = (0..count)
-                .map(|i| message(&room_id, i, count, now))
-                .collect::<Vec<_>>();
+            let values = if room_id == ROOMS[0].0 {
+                (0..LOAD_TEST_MESSAGES)
+                    .map(|i| message(&room_id, i, LOAD_TEST_MESSAGES, now))
+                    .collect::<Vec<_>>()
+            } else {
+                conversation(&room_id, now)
+            };
             demo.timelines.insert(room_id.clone(), values.clone());
             vec![
                 CoreEvent::Timeline {
@@ -312,7 +456,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         Command::FetchThumbnail { room_id, key } => vec![CoreEvent::Thumbnail {
             room_id,
             key,
-            data: None,
+            data: Some(Arc::new(DEMO_IMAGE.to_vec())),
         }],
         Command::SaveAttachment {
             room_id, key, path, ..
