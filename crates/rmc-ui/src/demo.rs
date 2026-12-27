@@ -127,6 +127,7 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
         kind: TimelineKind::Message(Message {
             sender_id: sender_id.into(),
             sender_name: sender_name.into(),
+            sender_avatar: None,
             body: format!(
                 "#{} {}",
                 index + 1,
@@ -170,6 +171,7 @@ fn say(from: &str, now: u64, minutes: u64, body: &str) -> Message {
     Message {
         sender_id,
         sender_name: from.into(),
+        sender_avatar: None,
         body: body.into(),
         formatted: None,
         timestamp_ms: now - minutes * 60_000,
@@ -369,6 +371,8 @@ fn rooms() -> Vec<RoomSummary> {
             unread: room.unread,
             mentions: room.mentions,
             last_message: Some(room.preview.into()),
+            last_sender: None,
+            last_is_own: false,
             last_activity_ms: Some(now - room.age * 60_000),
             is_direct: room.name == "Anna",
             is_encrypted: room.encrypted,
@@ -444,6 +448,8 @@ fn room_list(joined: &[String], left: &[String]) -> CoreEvent {
         unread: 0,
         mentions: 0,
         last_message: None,
+        last_sender: None,
+        last_is_own: false,
         last_activity_ms: None,
         is_direct: false,
         is_encrypted: false,
@@ -641,6 +647,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         Command::SendFile { .. }
         | Command::CloseRoom { .. }
         | Command::PaginateBack { .. }
+        | Command::FetchAvatar { .. }
         | Command::Shutdown => Vec::new(),
     }
 }

@@ -542,6 +542,8 @@ mod tests {
             unread: 0,
             mentions: 0,
             last_message: None,
+            last_sender: None,
+            last_is_own: false,
             last_activity_ms: None,
             is_direct: true,
             is_encrypted: true,

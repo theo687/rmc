@@ -183,6 +183,7 @@ mod tests {
             kind: TimelineKind::Message(Message {
                 sender_id: sender.into(),
                 sender_name: sender.into(),
+                sender_avatar: None,
                 body: "x".into(),
                 formatted: None,
                 timestamp_ms,

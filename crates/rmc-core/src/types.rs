@@ -83,6 +83,10 @@ pub enum Command {
         query: String,
         room_id: Option<String>,
     },
+    /// Avatarbild zu einer `mxc://`-Adresse laden; Antwort ist `CoreEvent::Avatar`.
+    FetchAvatar {
+        url: String,
+    },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
     /// Eine eingehende Anfrage annehmen.
@@ -168,6 +172,7 @@ impl fmt::Debug for Command {
                 .debug_struct("Search")
                 .field("room_id", room_id)
                 .finish_non_exhaustive(),
+            Self::FetchAvatar { url } => f.debug_struct("FetchAvatar").field("url", url).finish(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
@@ -221,6 +226,17 @@ pub enum CoreEvent {
         /// `true`, wenn es weitere Treffer geben kann, etwa in verschlüsselten
         /// Räumen, deren Verlauf nur teilweise vorliegt.
         incomplete: bool,
+    },
+    /// Quadratisches Bild zu `url`; `None`, wenn es nicht geladen werden konnte.
+    Avatar {
+        url: String,
+        data: Option<Arc<Vec<u8>>>,
+    },
+    /// Das eigene Konto, nach der Anmeldung.
+    Profile {
+        display_name: Option<String>,
+        /// `mxc://`-URI.
+        avatar_url: Option<String>,
     },
     /// Stand der Verschlüsselung dieses Geräts.
     Encryption {
@@ -352,6 +368,10 @@ pub struct RoomSummary {
     pub unread: u64,
     pub mentions: u64,
     pub last_message: Option<String>,
+    /// Anzeigename des Absenders von `last_message`.
+    pub last_sender: Option<String>,
+    /// `last_message` stammt vom eigenen Konto.
+    pub last_is_own: bool,
     /// Millisekunden seit Unix-Epoche.
     pub last_activity_ms: Option<u64>,
     pub is_direct: bool,
@@ -385,6 +405,8 @@ pub enum TimelineKind {
 pub struct Message {
     pub sender_id: String,
     pub sender_name: String,
+    /// `mxc://`-URI.
+    pub sender_avatar: Option<String>,
     pub body: String,
     /// HTML der Nachricht, falls sie formatiert ist; vor dem Anzeigen durch
     /// [`crate::display_html`] schicken.

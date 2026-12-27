@@ -136,6 +136,7 @@ fn main() {
                 query: rest.into(),
                 room_id: Some(room_id),
             }),
+            "avatar" if !rest.is_empty() => Some(Command::FetchAvatar { url: rest.into() }),
             "verify" => Some(Command::RequestVerification),
             "accept" => Some(Command::AcceptVerification),
             "match" => Some(Command::ConfirmVerification),
@@ -276,6 +277,14 @@ fn handle(view: &mut View, event: CoreEvent) {
                 println!("    {}: {}", hit.sender_name, hit.body);
             }
         }
+        CoreEvent::Avatar { url, data } => println!(
+            "* Avatar {url}: {}",
+            data.map_or_else(|| "nicht ladbar".into(), |d| format!("{} Bytes", d.len()))
+        ),
+        CoreEvent::Profile {
+            display_name,
+            avatar_url,
+        } => println!("* Profil: {display_name:?} {avatar_url:?}"),
         CoreEvent::Encryption {
             device_verified,
             recovery,
@@ -302,7 +311,12 @@ fn print_rooms(rooms: &[RoomSummary]) {
             if room.is_encrypted { "🔒 " } else { "" },
             room.name,
             room.unread,
-            room.last_message.as_deref().unwrap_or(""),
+            room.last_message
+                .as_ref()
+                .map_or_else(String::new, |message| format!(
+                    "{}: {message}",
+                    room.last_sender.as_deref().unwrap_or("?")
+                )),
         );
     }
 }

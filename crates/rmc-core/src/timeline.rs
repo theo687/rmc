@@ -390,6 +390,10 @@ fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
     TimelineKind::Message(Message {
         sender_id: event.sender().to_string(),
         sender_name,
+        sender_avatar: match event.sender_profile() {
+            TimelineDetails::Ready(profile) => profile.avatar_url.as_ref().map(ToString::to_string),
+            _ => None,
+        },
         body,
         formatted: match &content.kind {
             MsgLikeKind::Message(message) => html::formatted_body(message.msgtype()),

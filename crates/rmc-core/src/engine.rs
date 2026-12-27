@@ -309,6 +309,7 @@ async fn activate(
         }
     });
     tasks.spawn(crypto::watch_status(client.clone(), events.clone()));
+    tasks.spawn(own_profile(client.clone(), events.clone()));
     sync.start().await;
 
     Ok(Active {
@@ -348,6 +349,24 @@ async fn supervise_sync(client: Client, sync: Arc<SyncService>, events: Events) 
             Some(next) => state = next,
             None => break,
         }
+    }
+}
+
+async fn own_profile(client: Client, events: Events) {
+    // Ohne Netz bleibt es bei der Nutzer-ID aus `SessionState`.
+    if let Ok(profile) = client.account().fetch_user_profile().await {
+        let text = |key: &str| {
+            profile
+                .get(key)
+                .and_then(|value| value.as_str().map(ToOwned::to_owned))
+        };
+        emit(
+            &events,
+            CoreEvent::Profile {
+                display_name: text("displayname"),
+                avatar_url: text("avatar_url"),
+            },
+        );
     }
 }
 
@@ -435,6 +454,12 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
             session
                 .tasks
                 .spawn(search::run(client, query, room_id, events.clone()));
+        }
+        Command::FetchAvatar { url } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(media::avatar(client, url, events.clone()));
         }
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;

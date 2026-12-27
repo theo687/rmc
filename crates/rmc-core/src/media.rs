@@ -2,6 +2,7 @@
 //! also verschlüsselt und mit festem Höchstmaß.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::Client;
@@ -10,15 +11,16 @@ use matrix_sdk::media::{
     MediaFormat, MediaRequestParameters, MediaRetentionPolicy, MediaThumbnailSettings,
 };
 use matrix_sdk::ruma::UInt;
+use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::MessageType;
 use matrix_sdk_ui::timeline::{
     AttachmentConfig, AttachmentSource, MsgLikeKind, Timeline, TimelineItemContent,
 };
 
-use crate::engine::{Events, report};
+use crate::engine::{Events, emit, report};
 use crate::timeline::find_event;
-use crate::{Attachment, AttachmentKind};
+use crate::{Attachment, AttachmentKind, CoreEvent};
 
 const MAX_CACHE: u64 = 200 * 1024 * 1024;
 const MAX_CACHED_FILE: u64 = 20 * 1024 * 1024;
@@ -33,6 +35,29 @@ pub(crate) async fn limit_cache(client: &Client, events: &Events) {
     if let Err(error) = client.media().set_media_retention_policy(policy).await {
         report(events, "Medien-Cache nicht begrenzt", error);
     }
+}
+
+/// Kantenlänge der Avatarbilder in Pixeln.
+const AVATAR_SIZE: u32 = 96;
+
+pub(crate) async fn avatar(client: Client, url: String, events: Events) {
+    let request = MediaRequestParameters {
+        source: MediaSource::Plain(url.as_str().into()),
+        format: MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+            Method::Crop,
+            AVATAR_SIZE.into(),
+            AVATAR_SIZE.into(),
+        )),
+    };
+    // Fehlende Bilder sind alltäglich; die Oberfläche zeigt dann Buchstaben.
+    let data = client
+        .media()
+        .get_media_content(&request, true)
+        .await
+        .ok()
+        .filter(|data| data.len() as u64 <= MAX_PREVIEW)
+        .map(Arc::new);
+    emit(&events, CoreEvent::Avatar { url, data });
 }
 
 pub(crate) fn describe(msgtype: &MessageType) -> Option<Attachment> {

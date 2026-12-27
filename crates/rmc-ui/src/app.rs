@@ -315,6 +315,8 @@ impl AppView {
             }
             CoreEvent::Verification(state) => self.crypto.verification = Some(state),
             CoreEvent::RecoveryKey { key } => self.crypto.recovery_key = Some(key.0),
+            // Noch ohne Darstellung.
+            CoreEvent::Avatar { .. } | CoreEvent::Profile { .. } => {}
             CoreEvent::Spaces(spaces) => {
                 if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
                     self.space = None;
