@@ -378,6 +378,18 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 .send_text(body, reply_to)
                 .await?;
         }
+        Command::EditText { room_id, key, body } => {
+            open_room(session, &room_id)?.edit_text(&key, body).await?;
+        }
+        Command::ToggleReaction {
+            room_id,
+            key,
+            reaction,
+        } => {
+            open_room(session, &room_id)?
+                .toggle_reaction(&key, &reaction)
+                .await?;
+        }
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;
             session.tasks.spawn(crypto::drive(

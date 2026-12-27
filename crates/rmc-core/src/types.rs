@@ -39,6 +39,19 @@ pub enum Command {
         /// `TimelineItem::key` der beantworteten Nachricht.
         reply_to: Option<String>,
     },
+    /// Eigene Textnachricht ändern. `key` ist `TimelineItem::key`.
+    EditText {
+        room_id: String,
+        key: String,
+        body: String,
+    },
+    /// Eigene Reaktion setzen oder, falls vorhanden, zurücknehmen.
+    ToggleReaction {
+        room_id: String,
+        key: String,
+        /// Meist ein Emoji.
+        reaction: String,
+    },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
     /// Eine eingehende Anfrage annehmen.
@@ -87,6 +100,16 @@ impl fmt::Debug for Command {
             Self::SendText { room_id, .. } => f
                 .debug_struct("SendText")
                 .field("room_id", room_id)
+                .finish_non_exhaustive(),
+            Self::EditText { room_id, key, .. } => f
+                .debug_struct("EditText")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish_non_exhaustive(),
+            Self::ToggleReaction { room_id, key, .. } => f
+                .debug_struct("ToggleReaction")
+                .field("room_id", room_id)
+                .field("key", key)
                 .finish_non_exhaustive(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
@@ -285,6 +308,8 @@ pub struct Message {
     pub timestamp_ms: u64,
     pub is_own: bool,
     pub edited: bool,
+    /// `EditText` ist für diese Nachricht möglich.
+    pub editable: bool,
     pub send_state: SendState,
     pub reactions: Vec<Reaction>,
     pub reply_to: Option<ReplyPreview>,

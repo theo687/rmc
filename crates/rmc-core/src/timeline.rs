@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::Client;
+use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
@@ -96,19 +97,63 @@ impl OpenRoom {
             }
             Some(key) => {
                 let event_id = self
-                    .timeline
-                    .items()
-                    .await
-                    .iter()
-                    .find(|item| item.unique_id().0 == key)
-                    .and_then(|item| item.as_event()?.event_id().map(ToOwned::to_owned))
-                    .ok_or_else(|| anyhow!("Die beantwortete Nachricht ist nicht mehr da"))?;
+                    .event(&key)
+                    .await?
+                    .event_id()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| anyhow!("Die Nachricht ist noch nicht gesendet"))?;
                 let content = RoomMessageEventContentWithoutRelation::text_plain(body);
                 self.timeline.send_reply(content, event_id).await?;
             }
         }
         Ok(())
     }
+
+    pub(crate) async fn edit_text(&self, key: &str, body: String) -> Result<()> {
+        let event = self.event(key).await?;
+        if !is_editable_text(&event) {
+            bail!("Nur eigene Textnachrichten lassen sich bearbeiten");
+        }
+        let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+        self.timeline
+            .edit(&event.identifier(), EditedContent::RoomMessage(content))
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn toggle_reaction(&self, key: &str, reaction: &str) -> Result<()> {
+        let event = self.event(key).await?;
+        self.timeline
+            .toggle_reaction(&event.identifier(), reaction)
+            .await?;
+        Ok(())
+    }
+
+    /// Das Ereignis zu einem `TimelineItem::key`.
+    async fn event(&self, key: &str) -> Result<EventTimelineItem> {
+        self.timeline
+            .items()
+            .await
+            .iter()
+            .find(|item| item.unique_id().0 == key)
+            .and_then(|item| item.as_event().cloned())
+            .ok_or_else(|| anyhow!("Die Nachricht ist nicht mehr da"))
+    }
+}
+
+/// `is_editable` gilt auch für Bilder und Umfragen; hier zählt nur Text.
+fn is_editable_text(event: &EventTimelineItem) -> bool {
+    event.is_editable()
+        && matches!(
+            event.content(),
+            TimelineItemContent::MsgLike(content) if matches!(
+                &content.kind,
+                MsgLikeKind::Message(message) if matches!(
+                    message.msgtype(),
+                    MessageType::Text(_) | MessageType::Emote(_) | MessageType::Notice(_)
+                )
+            )
+        )
 }
 
 async fn forward(timeline: Arc<Timeline>, room_id: OwnedRoomId, events: Events) {
@@ -301,6 +346,7 @@ fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
         timestamp_ms: event.timestamp().get().into(),
         is_own: event.is_own(),
         edited,
+        editable: is_editable_text(event),
         send_state: match event.send_state() {
             Some(EventSendState::NotSentYet { .. }) => SendState::Pending,
             Some(EventSendState::SendingFailed { .. }) => SendState::Failed,

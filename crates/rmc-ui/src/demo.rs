@@ -60,6 +60,7 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
             timestamp_ms: now - (count - index) as u64 * 60_000,
             is_own,
             edited: index % 37 == 5,
+            editable: false,
             send_state: SendState::Sent,
             reactions: if index % 11 == 4 {
                 vec![Reaction {
@@ -148,6 +149,7 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
                     timestamp_ms: now_ms(),
                     is_own: true,
                     edited: false,
+                    editable: false,
                     send_state: SendState::Sent,
                     reactions: Vec::new(),
                     reply_to: None,
@@ -188,7 +190,11 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
         Command::EnableRecovery => vec![CoreEvent::RecoveryKey {
             key: Secret("DEMO 1234 5678 9abc".into()),
         }],
-        Command::CloseRoom { .. } | Command::PaginateBack { .. } | Command::Shutdown => Vec::new(),
+        Command::CloseRoom { .. }
+        | Command::PaginateBack { .. }
+        | Command::EditText { .. }
+        | Command::ToggleReaction { .. }
+        | Command::Shutdown => Vec::new(),
     }
 }
 
