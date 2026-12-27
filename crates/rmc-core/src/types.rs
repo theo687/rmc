@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Startkonfiguration des Kerns.
 #[derive(Clone, Debug)]
@@ -51,6 +52,30 @@ pub enum Command {
         key: String,
         /// Meist ein Emoji.
         reaction: String,
+    },
+    /// Einladung annehmen.
+    AcceptInvite {
+        room_id: String,
+    },
+    /// Raum verlassen oder Einladung ablehnen.
+    LeaveRoom {
+        room_id: String,
+    },
+    /// Vorschaubild einer Nachricht laden; Antwort ist `CoreEvent::Thumbnail`.
+    FetchThumbnail {
+        room_id: String,
+        key: String,
+    },
+    /// Anhang im Original herunterladen und unter `path` speichern.
+    SaveAttachment {
+        room_id: String,
+        key: String,
+        path: PathBuf,
+    },
+    /// Datei oder Bild senden.
+    SendFile {
+        room_id: String,
+        path: PathBuf,
     },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
@@ -111,6 +136,28 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
+            Self::AcceptInvite { room_id } => f
+                .debug_struct("AcceptInvite")
+                .field("room_id", room_id)
+                .finish(),
+            Self::LeaveRoom { room_id } => f
+                .debug_struct("LeaveRoom")
+                .field("room_id", room_id)
+                .finish(),
+            Self::FetchThumbnail { room_id, key } => f
+                .debug_struct("FetchThumbnail")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish(),
+            Self::SaveAttachment { room_id, key, .. } => f
+                .debug_struct("SaveAttachment")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish_non_exhaustive(),
+            Self::SendFile { room_id, .. } => f
+                .debug_struct("SendFile")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
@@ -141,6 +188,19 @@ pub enum CoreEvent {
     },
     Error {
         message: String,
+    },
+    /// Vollständiger Stand der Spaces, ersetzt den vorherigen.
+    Spaces(Vec<Space>),
+    /// `data` sind die Bytes einer Bilddatei; `None`, wenn es keine Vorschau gibt.
+    Thumbnail {
+        room_id: String,
+        key: String,
+        data: Option<Arc<Vec<u8>>>,
+    },
+    AttachmentSaved {
+        room_id: String,
+        key: String,
+        path: PathBuf,
     },
     /// Stand der Verschlüsselung dieses Geräts.
     Encryption {
@@ -287,6 +347,8 @@ pub struct TimelineItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Nachrichten sind der Normalfall; Boxen würde nur die Oberfläche umständlicher machen.
+#[allow(clippy::large_enum_variant)]
 pub enum TimelineKind {
     Message(Message),
     DayDivider {
@@ -313,6 +375,38 @@ pub struct Message {
     pub send_state: SendState,
     pub reactions: Vec<Reaction>,
     pub reply_to: Option<ReplyPreview>,
+    /// Gesetzt bei Bildern, Dateien, Audio und Video.
+    pub attachment: Option<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub filename: String,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Image,
+    File,
+    Audio,
+    Video,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
+    /// 0 für oberste Ebene, 1 für Unter-Spaces.
+    pub level: u8,
+    /// Räume in diesem Space einschließlich seiner Unter-Spaces.
+    pub room_ids: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

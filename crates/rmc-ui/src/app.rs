@@ -3,17 +3,20 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode,
+    ActiveTheme as _, IconName, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState, TextareaState},
     message_scroller::MessageScrollerState,
 };
 use gpui_kit::*;
-use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, SyncState};
+use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
+use std::path::PathBuf;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
+    attachments::Thumbnails,
     crypto::CryptoState,
+    settings::Settings,
     state::{ListOp, OpenRooms},
 };
 
@@ -34,6 +37,15 @@ pub(crate) struct AppView {
     pub sync: SyncState,
     pub error: Option<SharedString>,
     pub rooms: Vec<RoomSummary>,
+    pub spaces: Vec<Space>,
+    /// Space, nach dem die Raumliste gefiltert wird.
+    pub space: Option<String>,
+    /// Ausgewählte Einladung.
+    pub invite: Option<String>,
+    pub confirm_leave: bool,
+    pub thumbnails: Thumbnails,
+    /// Kurze Erfolgsmeldung, etwa nach dem Speichern.
+    pub notice: Option<SharedString>,
     pub open: OpenRooms,
     pub reply_to: Option<ReplyTarget>,
     /// `TimelineItem::key` der Nachricht, die gerade bearbeitet wird.
@@ -49,11 +61,20 @@ pub(crate) struct AppView {
     pub search: Entity<InputState>,
     pub composer: Entity<TextareaState>,
     pub scroller: Entity<MessageScrollerState>,
+    pub settings: Settings,
+    /// `None` im Demo-Betrieb: dann wird nichts gespeichert.
+    pub settings_path: Option<PathBuf>,
+    pub show_settings: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
-    fn new(send: CommandSink, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        send: CommandSink,
+        settings_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let homeserver =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org"));
         let username = cx.new(|cx| InputState::new(window, cx).placeholder("Benutzername"));
@@ -107,6 +128,12 @@ impl AppView {
             sync: SyncState::Idle,
             error: None,
             rooms: Vec::new(),
+            spaces: Vec::new(),
+            space: None,
+            invite: None,
+            confirm_leave: false,
+            thumbnails: Thumbnails::default(),
+            notice: None,
             open: OpenRooms::default(),
             reply_to: None,
             editing: None,
@@ -119,6 +146,12 @@ impl AppView {
             search,
             composer,
             scroller,
+            settings: settings_path
+                .as_deref()
+                .map(Settings::load)
+                .unwrap_or_default(),
+            settings_path,
+            show_settings: false,
             _subscriptions: subscriptions,
         }
     }
@@ -129,6 +162,12 @@ impl AppView {
                 self.starting = false;
                 if session == SessionState::LoggedOut {
                     self.rooms.clear();
+                    self.spaces.clear();
+                    self.space = None;
+                    self.invite = None;
+                    self.show_settings = false;
+                    self.notice = None;
+                    self.thumbnails.clear(cx);
                     self.open.clear();
                     self.reply_to = None;
                     self.editing = None;
@@ -177,6 +216,18 @@ impl AppView {
             }
             CoreEvent::Verification(state) => self.crypto.verification = Some(state),
             CoreEvent::RecoveryKey { key } => self.crypto.recovery_key = Some(key.0),
+            CoreEvent::Spaces(spaces) => {
+                if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
+                    self.space = None;
+                }
+                self.spaces = spaces;
+            }
+            CoreEvent::Thumbnail { room_id, key, data } => {
+                self.thumbnails.fill(&room_id, &key, data);
+            }
+            CoreEvent::AttachmentSaved { path, .. } => {
+                self.notice = Some(format!("Gespeichert: {}", path.display()).into());
+            }
         }
         cx.notify();
     }
@@ -203,13 +254,17 @@ impl AppView {
 
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.active() == Some(room_id.as_str()) {
-            return;
-        }
-        if self.rooms.iter().any(|r| r.id == room_id && r.is_invite) {
-            self.error = Some("Einladungen lassen sich noch nicht annehmen.".into());
+            self.invite = None;
             cx.notify();
             return;
         }
+        self.confirm_leave = false;
+        if self.rooms.iter().any(|r| r.id == room_id && r.is_invite) {
+            self.invite = Some(room_id);
+            cx.notify();
+            return;
+        }
+        self.invite = None;
         let (is_new, evicted) = self.open.open(&room_id);
         if let Some(room_id) = evicted {
             (self.send)(Command::CloseRoom { room_id });
@@ -352,21 +407,29 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn theme_button(&self, cx: &mut Context<Self>) -> Button {
-        let dark = cx.theme().mode.is_dark();
-        Button::new("theme")
-            .ghost()
-            .small()
-            .icon(if dark { IconName::Sun } else { IconName::Moon })
-            .tooltip("Hell/Dunkel")
-            .on_click(move |_, window, cx| {
-                let mode = if dark {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-                Theme::change(mode, Some(window), cx);
-            })
+    fn notice_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let message = self.notice.clone()?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(cx.theme().accent)
+                .child(message)
+                .child(
+                    Button::new("dismiss-notice")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn error_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -402,6 +465,7 @@ impl Render for AppView {
             SessionState::LoggedIn { .. } => div()
                 .size_full()
                 .flex()
+                .children(self.render_space_rail(cx))
                 .child(self.render_sidebar(window, cx))
                 .child(self.render_room(window, cx))
                 .into_any_element(),
@@ -423,19 +487,29 @@ impl Render for AppView {
             .text_color(cx.theme().foreground)
             .relative()
             .children(self.error_banner(cx))
+            .children(self.notice_banner(cx))
             .children(self.crypto_banner(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .children(self.settings_dialog(cx))
             .children(self.crypto_dialog(cx))
     }
 }
 
 /// Startet die Desktop-Oberfläche und blockiert bis zum Beenden.
-pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
+pub fn run(
+    send: CommandSink,
+    mut events: UnboundedReceiver<CoreEvent>,
+    settings_path: Option<PathBuf>,
+) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            let settings = settings_path
+                .as_deref()
+                .map(Settings::load)
+                .unwrap_or_default();
+            Theme::change(settings.theme(), None, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -460,10 +534,10 @@ pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
             };
             let window = gpui_kit::open_window(options, cx, {
                 let send = send.clone();
-                move |window, cx| cx.new(|cx| AppView::new(send, window, cx))
+                move |window, cx| cx.new(|cx| AppView::new(send, settings_path, window, cx))
             });
             cx.spawn(async move |cx| {
-                let (_, view) = match window.await {
+                let (handle, view) = match window.await {
                     Ok(opened) => opened,
                     Err(error) => {
                         eprintln!("Fenster konnte nicht geöffnet werden: {error:#}");
@@ -474,6 +548,10 @@ pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
                 send(Command::RestoreSession);
                 while let Some(event) = events.recv().await {
                     view.update(cx, |view, cx| view.handle_event(event, cx));
+                    // Schlägt nur fehl, wenn das Fenster schon geschlossen ist.
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.follow_accepted_invite(window, cx));
+                    });
                 }
             })
             .detach();
