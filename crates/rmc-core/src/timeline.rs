@@ -1,5 +1,6 @@
 //! Geöffnete Räume: Timeline abonnieren, blättern, senden.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
@@ -23,6 +24,7 @@ use matrix_sdk_ui::timeline::{
 use tokio::task::JoinSet;
 
 use crate::engine::{Events, emit, report};
+use crate::media;
 use crate::{
     CoreEvent, ListDiff, Message, Reaction, ReplyPreview, SendState, TimelineItem, TimelineKind,
 };
@@ -67,11 +69,53 @@ impl OpenRoom {
         &self.room_id
     }
 
+    /// Startet eine Aufgabe, die mit dem Raum endet.
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        // Ergebnisse beendeter Aufgaben nicht ansammeln.
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(task);
+    }
+
+    pub(crate) fn fetch_thumbnail(&self, key: String, events: Events) {
+        let timeline = self.timeline.clone();
+        let room_id = self.room_id.to_string();
+        self.spawn(async move {
+            let data = match media::thumbnail(&timeline, &key).await {
+                Ok(data) => data.map(Arc::new),
+                Err(error) => {
+                    report(&events, "Vorschau nicht geladen", format!("{error:#}"));
+                    None
+                }
+            };
+            emit(&events, CoreEvent::Thumbnail { room_id, key, data });
+        });
+    }
+
+    pub(crate) fn save_attachment(&self, key: String, path: PathBuf, events: Events) {
+        let timeline = self.timeline.clone();
+        let room_id = self.room_id.to_string();
+        self.spawn(async move {
+            match media::save(&timeline, &key, &path).await {
+                Ok(()) => emit(&events, CoreEvent::AttachmentSaved { room_id, key, path }),
+                Err(error) => report(&events, "Anhang nicht gespeichert", format!("{error:#}")),
+            }
+        });
+    }
+
+    pub(crate) fn send_file(&self, path: PathBuf, events: Events) {
+        let timeline = self.timeline.clone();
+        self.spawn(async move {
+            if let Err(error) = media::send_file(&timeline, path).await {
+                report(&events, "Datei nicht gesendet", format!("{error:#}"));
+            }
+        });
+    }
+
     pub(crate) fn paginate_back(&self, count: u16, events: Events) {
         let timeline = self.timeline.clone();
         let room_id = self.room_id.to_string();
-        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        tasks.spawn(async move {
+        self.spawn(async move {
             let progress = |loading, reached_start| CoreEvent::Pagination {
                 room_id: room_id.clone(),
                 loading,
@@ -131,14 +175,18 @@ impl OpenRoom {
 
     /// Das Ereignis zu einem `TimelineItem::key`.
     async fn event(&self, key: &str) -> Result<EventTimelineItem> {
-        self.timeline
-            .items()
-            .await
-            .iter()
-            .find(|item| item.unique_id().0 == key)
-            .and_then(|item| item.as_event().cloned())
-            .ok_or_else(|| anyhow!("Die Nachricht ist nicht mehr da"))
+        find_event(&self.timeline, key).await
     }
+}
+
+pub(crate) async fn find_event(timeline: &Timeline, key: &str) -> Result<EventTimelineItem> {
+    timeline
+        .items()
+        .await
+        .iter()
+        .find(|item| item.unique_id().0 == key)
+        .and_then(|item| item.as_event().cloned())
+        .ok_or_else(|| anyhow!("Die Nachricht ist nicht mehr da"))
 }
 
 /// `is_editable` gilt auch für Bilder und Umfragen; hier zählt nur Text.
@@ -362,6 +410,10 @@ fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
             })
             .collect(),
         reply_to,
+        attachment: match &content.kind {
+            MsgLikeKind::Message(message) => media::describe(message.msgtype()),
+            _ => None,
+        },
     })
 }
 

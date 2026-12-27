@@ -75,6 +75,7 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
                 sender_name: "Anna".into(),
                 body: "Kurzes Update.".into(),
             }),
+            attachment: None,
         }),
     }
 }
@@ -153,6 +154,7 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
                     send_state: SendState::Sent,
                     reactions: Vec::new(),
                     reply_to: None,
+                    attachment: None,
                 }),
             };
             vec![CoreEvent::Timeline {
@@ -194,6 +196,11 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
         | Command::PaginateBack { .. }
         | Command::EditText { .. }
         | Command::ToggleReaction { .. }
+        | Command::AcceptInvite { .. }
+        | Command::LeaveRoom { .. }
+        | Command::FetchThumbnail { .. }
+        | Command::SaveAttachment { .. }
+        | Command::SendFile { .. }
         | Command::Shutdown => Vec::new(),
     }
 }
