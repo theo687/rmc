@@ -14,3 +14,11 @@ Unter Linux braucht der Build zusätzlich Systempakete (Ubuntu 24.04):
 ```sh
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev
 ```
+
+## Release erstellen
+
+Das Release baut nichts neu, sondern übernimmt die Programme aus dem Build-Lauf nach dem Merge auf `main`.
+
+Auf GitHub unter **Actions → Release → Run workflow** starten. Ohne Angabe heißt der Tag wie die Version in `Cargo.toml`, z. B. `v0.1.0`. Alternativ einen Tag `v*` auf einen bereits gebauten Commit von `main` pushen.
+
+Die Build-Artefakte bleiben 30 Tage erhalten. Danach den Build-Lauf auf `main` neu starten.
