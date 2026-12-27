@@ -1,12 +1,12 @@
 //! Raumliste.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::Input,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{Command, RoomSummary, SyncState};
+use rmc_core::{RoomSummary, SyncState};
 
 use crate::{app::AppView, format};
 
@@ -79,13 +79,16 @@ impl AppView {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().child(status))
-                    .child(self.theme_button(cx))
                     .child(
-                        Button::new("logout")
+                        Button::new("settings")
                             .ghost()
                             .small()
-                            .label("Abmelden")
-                            .on_click(cx.listener(|this, _, _, _| (this.send)(Command::Logout))),
+                            .icon(IconName::Settings)
+                            .tooltip("Einstellungen")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_settings = true;
+                                cx.notify();
+                            })),
                     ),
             )
     }

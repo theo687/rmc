@@ -3,18 +3,20 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode,
+    ActiveTheme as _, IconName, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState, TextareaState},
     message_scroller::MessageScrollerState,
 };
 use gpui_kit::*;
 use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
+use std::path::PathBuf;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     attachments::Thumbnails,
     crypto::CryptoState,
+    settings::Settings,
     state::{ListOp, OpenRooms},
 };
 
@@ -59,11 +61,20 @@ pub(crate) struct AppView {
     pub search: Entity<InputState>,
     pub composer: Entity<TextareaState>,
     pub scroller: Entity<MessageScrollerState>,
+    pub settings: Settings,
+    /// `None` im Demo-Betrieb: dann wird nichts gespeichert.
+    pub settings_path: Option<PathBuf>,
+    pub show_settings: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
-    fn new(send: CommandSink, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        send: CommandSink,
+        settings_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let homeserver =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org"));
         let username = cx.new(|cx| InputState::new(window, cx).placeholder("Benutzername"));
@@ -135,6 +146,12 @@ impl AppView {
             search,
             composer,
             scroller,
+            settings: settings_path
+                .as_deref()
+                .map(Settings::load)
+                .unwrap_or_default(),
+            settings_path,
+            show_settings: false,
             _subscriptions: subscriptions,
         }
     }
@@ -148,6 +165,7 @@ impl AppView {
                     self.spaces.clear();
                     self.space = None;
                     self.invite = None;
+                    self.show_settings = false;
                     self.notice = None;
                     self.thumbnails.clear(cx);
                     self.open.clear();
@@ -389,23 +407,6 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn theme_button(&self, cx: &mut Context<Self>) -> Button {
-        let dark = cx.theme().mode.is_dark();
-        Button::new("theme")
-            .ghost()
-            .small()
-            .icon(if dark { IconName::Sun } else { IconName::Moon })
-            .tooltip("Hell/Dunkel")
-            .on_click(move |_, window, cx| {
-                let mode = if dark {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-                Theme::change(mode, Some(window), cx);
-            })
-    }
-
     fn notice_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let message = self.notice.clone()?;
         Some(
@@ -489,17 +490,26 @@ impl Render for AppView {
             .children(self.notice_banner(cx))
             .children(self.crypto_banner(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .children(self.settings_dialog(cx))
             .children(self.crypto_dialog(cx))
     }
 }
 
 /// Startet die Desktop-Oberfläche und blockiert bis zum Beenden.
-pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
+pub fn run(
+    send: CommandSink,
+    mut events: UnboundedReceiver<CoreEvent>,
+    settings_path: Option<PathBuf>,
+) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            let settings = settings_path
+                .as_deref()
+                .map(Settings::load)
+                .unwrap_or_default();
+            Theme::change(settings.theme(), None, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -524,7 +534,7 @@ pub fn run(send: CommandSink, mut events: UnboundedReceiver<CoreEvent>) {
             };
             let window = gpui_kit::open_window(options, cx, {
                 let send = send.clone();
-                move |window, cx| cx.new(|cx| AppView::new(send, window, cx))
+                move |window, cx| cx.new(|cx| AppView::new(send, settings_path, window, cx))
             });
             cx.spawn(async move |cx| {
                 let (handle, view) = match window.await {
