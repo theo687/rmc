@@ -36,6 +36,10 @@ pub(crate) struct AppView {
     pub rooms: Vec<RoomSummary>,
     pub open: OpenRooms,
     pub reply_to: Option<ReplyTarget>,
+    /// `TimelineItem::key` der Nachricht, die gerade bearbeitet wird.
+    pub editing: Option<String>,
+    /// Nachricht, für die die Reaktionsauswahl offen ist.
+    pub picking: Option<String>,
     pub crypto: CryptoState,
     pub recovery_input: Entity<InputState>,
 
@@ -105,6 +109,8 @@ impl AppView {
             rooms: Vec::new(),
             open: OpenRooms::default(),
             reply_to: None,
+            editing: None,
+            picking: None,
             crypto: CryptoState::default(),
             recovery_input,
             homeserver,
@@ -125,6 +131,8 @@ impl AppView {
                     self.rooms.clear();
                     self.open.clear();
                     self.reply_to = None;
+                    self.editing = None;
+                    self.picking = None;
                     self.crypto = CryptoState::default();
                     self.scroller
                         .update(cx, |scroller, cx| scroller.reset(0, cx));
@@ -193,7 +201,7 @@ impl AppView {
         });
     }
 
-    pub fn open_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+    pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.active() == Some(room_id.as_str()) {
             return;
         }
@@ -219,7 +227,10 @@ impl AppView {
         if is_new || empty {
             (self.send)(Command::OpenRoom { room_id });
         }
+        // Ein Bearbeitungstext darf nicht im nächsten Raum landen.
+        self.cancel_edit(window, cx);
         self.reply_to = None;
+        self.picking = None;
         let count = self.open.active_timeline().map_or(0, |t| t.items.len());
         self.scroller
             .update(cx, |scroller, cx| scroller.reset(count, cx));
@@ -252,6 +263,11 @@ impl AppView {
         if body.is_empty() {
             return;
         }
+        if let Some(key) = self.editing.clone() {
+            (self.send)(Command::EditText { room_id, key, body });
+            self.cancel_edit(window, cx);
+            return;
+        }
         let reply_to = self.reply_to.take().map(|reply| reply.key);
         (self.send)(Command::SendText {
             room_id,
@@ -262,6 +278,58 @@ impl AppView {
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.scroller
             .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        cx.notify();
+    }
+
+    pub fn start_reply(
+        &mut self,
+        target: ReplyTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_edit(window, cx);
+        self.reply_to = Some(target);
+        self.focus_composer(window, cx);
+    }
+
+    pub fn start_edit(
+        &mut self,
+        key: String,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reply_to = None;
+        self.editing = Some(key);
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(body, window, cx));
+        self.focus_composer(window, cx);
+    }
+
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.composer
+                .update(cx, |composer, cx| composer.set_value("", window, cx));
+            cx.notify();
+        }
+    }
+
+    fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn toggle_reaction(&mut self, key: String, reaction: String, cx: &mut Context<Self>) {
+        let Some(room_id) = self.open.active().map(str::to_owned) else {
+            return;
+        };
+        (self.send)(Command::ToggleReaction {
+            room_id,
+            key,
+            reaction,
+        });
+        self.picking = None;
         cx.notify();
     }
 
@@ -312,7 +380,7 @@ impl AppView {
                 .px_3()
                 .py_1()
                 .bg(cx.theme().danger)
-                .text_color(cx.theme().danger_foreground)
+                .text_color(white())
                 .child(message)
                 .child(
                     Button::new("dismiss-error")

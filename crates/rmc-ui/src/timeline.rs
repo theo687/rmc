@@ -18,6 +18,7 @@ use crate::{
 
 /// Zeilen vom Anfang, ab denen ältere Nachrichten geladen werden.
 const PREFETCH_ROWS: usize = 10;
+const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 
 impl AppView {
     pub(crate) fn render_room(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -51,20 +52,28 @@ impl AppView {
         .with_jump_button_label("Zu den neuesten Nachrichten")
         .size_full();
 
-        let reply_bar = self.reply_to.as_ref().map(|reply| {
+        let context = if self.editing.is_some() {
+            Some("Nachricht bearbeiten (Esc bricht ab)".to_owned())
+        } else {
+            self.reply_to
+                .as_ref()
+                .map(|reply| format!("Antwort an {}", reply.sender_name))
+        };
+        let context_bar = context.map(|text| {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("Antwort an {}", reply.sender_name))
+                .child(text)
                 .child(
-                    Button::new("cancel-reply")
+                    Button::new("cancel-context")
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.cancel_edit(window, cx);
                             this.reply_to = None;
                             cx.notify();
                         })),
@@ -108,7 +117,14 @@ impl AppView {
                     .gap_1()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .children(reply_bar)
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.cancel_edit(window, cx);
+                            this.reply_to = None;
+                            cx.notify();
+                        }
+                    }))
+                    .children(context_bar)
                     .child(Textarea::new(&self.composer)),
             )
             .into_any_element()
@@ -151,10 +167,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, accent, danger, hover) = (
+        let (muted, border, accent, primary, danger, hover) = (
             theme.muted_foreground,
             theme.border,
             theme.accent,
+            theme.primary,
             theme.danger,
             theme.muted,
         );
@@ -198,22 +215,35 @@ impl AppView {
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .children(message.reactions.iter().map(|reaction| {
-                    div()
-                        .px_2()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(border)
-                        .when(reaction.mine, |chip| chip.bg(accent))
-                        .text_sm()
-                        .child(format!("{} {}", reaction.key, reaction.count))
-                }))
+                .children(
+                    message
+                        .reactions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, reaction)| {
+                            let (key, emoji) = (item.key.clone(), reaction.key.clone());
+                            div()
+                                .id(("reaction", index))
+                                .px_2()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(border)
+                                .when(reaction.mine, |chip| chip.bg(accent).border_color(primary))
+                                .text_sm()
+                                .cursor_pointer()
+                                .child(format!("{} {}", reaction.key, reaction.count))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_reaction(key.clone(), emoji.clone(), cx);
+                                }))
+                        }),
+                )
         });
-        let target = (item.key.clone(), message.sender_name.clone());
+        let actions = self.message_actions(item, message, cx);
 
         div()
             .id(key.clone())
             .group("message")
+            .relative()
             .w_full()
             .flex()
             .gap_3()
@@ -239,28 +269,96 @@ impl AppView {
                     )
                     .children(reactions),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .invisible()
-                    .group_hover("message", |actions| actions.visible())
-                    .child(
-                        Button::new("reply")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Undo2)
-                            .tooltip("Antworten")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.reply_to = Some(ReplyTarget {
-                                    key: target.0.clone(),
-                                    sender_name: target.1.clone(),
-                                });
-                                this.composer
-                                    .update(cx, |composer, cx| composer.focus(window, cx));
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(actions)
             .into_any_element()
+    }
+
+    /// Leiste, die beim Überfahren einer Nachricht rechts oben erscheint.
+    fn message_actions(
+        &self,
+        item: &TimelineItem,
+        message: &Message,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let picking = self.picking.as_deref() == Some(item.key.as_str());
+        let bar = div()
+            .absolute()
+            .top_0()
+            .right_4()
+            .flex()
+            .gap_1()
+            .p_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .when(!picking, |bar| {
+                bar.invisible().group_hover("message", |bar| bar.visible())
+            });
+
+        if picking {
+            return bar
+                .children(QUICK_REACTIONS.iter().enumerate().map(|(index, emoji)| {
+                    let key = item.key.clone();
+                    Button::new(("emoji", index))
+                        .ghost()
+                        .xsmall()
+                        .label(*emoji)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_reaction(key.clone(), (*emoji).to_owned(), cx);
+                        }))
+                }))
+                .child(
+                    Button::new("close-picker")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.picking = None;
+                            cx.notify();
+                        })),
+                );
+        }
+
+        // Noch nicht gesendete Nachrichten haben keine Ereignis-ID.
+        if message.send_state != SendState::Sent {
+            return div();
+        }
+        let react_key = item.key.clone();
+        let reply = (item.key.clone(), message.sender_name.clone());
+        let edit = message
+            .editable
+            .then(|| (item.key.clone(), message.body.clone()));
+        bar.child(
+            Button::new("react")
+                .ghost()
+                .xsmall()
+                .label("☺")
+                .tooltip("Reagieren")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.picking = Some(react_key.clone());
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("reply")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Undo2)
+                .tooltip("Antworten")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let (key, sender_name) = reply.clone();
+                    this.start_reply(ReplyTarget { key, sender_name }, window, cx);
+                })),
+        )
+        .children(edit.map(|(key, body)| {
+            Button::new("edit")
+                .ghost()
+                .xsmall()
+                .label("Bearbeiten")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_edit(key.clone(), body.clone(), window, cx);
+                }))
+        }))
     }
 }

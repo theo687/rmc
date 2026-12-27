@@ -1,7 +1,8 @@
 //! Testdaten ohne Server, inklusive Lasttest mit 10.000 Nachrichten.
 
 use std::{
-    cell::Cell,
+    cell::RefCell,
+    collections::HashMap,
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -60,7 +61,7 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
             timestamp_ms: now - (count - index) as u64 * 60_000,
             is_own,
             edited: index % 37 == 5,
-            editable: false,
+            editable: is_own,
             send_state: SendState::Sent,
             reactions: if index % 11 == 4 {
                 vec![Reaction {
@@ -99,7 +100,62 @@ fn rooms() -> Vec<RoomSummary> {
         .collect()
 }
 
-fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
+/// Timelines der geöffneten Räume, damit Bearbeiten und Reagieren wirken.
+#[derive(Default)]
+struct Demo {
+    timelines: HashMap<String, Vec<TimelineItem>>,
+    sent: usize,
+}
+
+impl Demo {
+    /// Ändert eine Nachricht und liefert das passende `Set`-Diff.
+    fn change(
+        &mut self,
+        room_id: String,
+        key: &str,
+        apply: impl FnOnce(&mut Message),
+    ) -> Vec<CoreEvent> {
+        let Some(items) = self.timelines.get_mut(&room_id) else {
+            return Vec::new();
+        };
+        let Some(index) = items.iter().position(|item| item.key == key) else {
+            return Vec::new();
+        };
+        let TimelineKind::Message(message) = &mut items[index].kind else {
+            return Vec::new();
+        };
+        apply(message);
+        let value = items[index].clone();
+        vec![CoreEvent::Timeline {
+            room_id,
+            diffs: vec![ListDiff::Set { index, value }],
+        }]
+    }
+}
+
+fn toggle(reactions: &mut Vec<Reaction>, key: String) {
+    match reactions.iter().position(|reaction| reaction.key == key) {
+        Some(index) => {
+            let reaction = &mut reactions[index];
+            reaction.mine = !reaction.mine;
+            reaction.count = if reaction.mine {
+                reaction.count + 1
+            } else {
+                reaction.count - 1
+            };
+            if reaction.count == 0 {
+                reactions.remove(index);
+            }
+        }
+        None => reactions.push(Reaction {
+            key,
+            count: 1,
+            mine: true,
+        }),
+    }
+}
+
+fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
     let login = || {
         vec![
             CoreEvent::Session(SessionState::LoggedIn {
@@ -125,7 +181,8 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
             let now = now_ms();
             let values = (0..count)
                 .map(|i| message(&room_id, i, count, now))
-                .collect();
+                .collect::<Vec<_>>();
+            demo.timelines.insert(room_id.clone(), values.clone());
             vec![
                 CoreEvent::Timeline {
                     diffs: vec![ListDiff::Reset { values }],
@@ -139,9 +196,9 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
             ]
         }
         Command::SendText { room_id, body, .. } => {
-            sent.set(sent.get() + 1);
+            demo.sent += 1;
             let value = TimelineItem {
-                key: format!("{room_id}-sent-{}", sent.get()),
+                key: format!("{room_id}-sent-{}", demo.sent),
                 kind: TimelineKind::Message(Message {
                     sender_id: "@du:demo".into(),
                     sender_name: "Du".into(),
@@ -149,12 +206,15 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
                     timestamp_ms: now_ms(),
                     is_own: true,
                     edited: false,
-                    editable: false,
+                    editable: true,
                     send_state: SendState::Sent,
                     reactions: Vec::new(),
                     reply_to: None,
                 }),
             };
+            if let Some(items) = demo.timelines.get_mut(&room_id) {
+                items.push(value.clone());
+            }
             vec![CoreEvent::Timeline {
                 room_id,
                 diffs: vec![ListDiff::PushBack { value }],
@@ -190,20 +250,27 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
         Command::EnableRecovery => vec![CoreEvent::RecoveryKey {
             key: Secret("DEMO 1234 5678 9abc".into()),
         }],
-        Command::CloseRoom { .. }
-        | Command::PaginateBack { .. }
-        | Command::EditText { .. }
-        | Command::ToggleReaction { .. }
-        | Command::Shutdown => Vec::new(),
+        Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
+            message.body = body;
+            message.edited = true;
+        }),
+        Command::ToggleReaction {
+            room_id,
+            key,
+            reaction,
+        } => demo.change(room_id, &key, |message| {
+            toggle(&mut message.reactions, reaction);
+        }),
+        Command::CloseRoom { .. } | Command::PaginateBack { .. } | Command::Shutdown => Vec::new(),
     }
 }
 
 /// Ersatz für den Kern: beantwortet jeden Befehl sofort mit Testdaten.
 pub fn start() -> (CommandSink, UnboundedReceiver<CoreEvent>) {
     let (events, receiver) = unbounded_channel();
-    let sent = Cell::new(0);
+    let demo = RefCell::new(Demo::default());
     let sink: CommandSink = Rc::new(move |command| {
-        for event in respond(command, &sent) {
+        for event in respond(command, &mut demo.borrow_mut()) {
             // Schlägt nur beim Beenden fehl.
             let _ = events.send(event);
         }
