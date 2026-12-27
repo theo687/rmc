@@ -5,13 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::{Client, SessionChange};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 
-use crate::store::{self, SavedSession};
+use crate::crypto::{self, Flow};
+use crate::store::{self, Account, Secrets};
 use crate::timeline::OpenRoom;
 use crate::{Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, rooms};
 
@@ -36,6 +38,7 @@ struct Active {
     client: Client,
     sync: Arc<SyncService>,
     open_rooms: HashMap<String, OpenRoom>,
+    verification: Flow,
     /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
     tasks: JoinSet<()>,
 }
@@ -63,7 +66,7 @@ pub(crate) async fn run(
             Some(()) = expired.recv() => {
                 if let Some(session) = active.take() {
                     drop(session.stop().await);
-                    if let Err(error) = store::clear(&config.data_dir) {
+                    if let Err(error) = store::clear(&config.data_dir).await {
                         report(&events, "Lokale Daten nicht gelöscht", error);
                     }
                     report(&events, "Abgemeldet", "das Zugriffstoken ist nicht mehr gültig");
@@ -121,7 +124,7 @@ pub(crate) async fn run(
                     report(&events, "Abmeldung am Server fehlgeschlagen", error);
                 }
                 drop(client);
-                if let Err(error) = store::clear(&config.data_dir) {
+                if let Err(error) = store::clear(&config.data_dir).await {
                     report(&events, "Lokale Daten nicht gelöscht", error);
                 }
                 sign_out_events(&events);
@@ -132,7 +135,7 @@ pub(crate) async fn run(
                     continue;
                 };
                 if let Err(error) = room_command(session, command, &events).await {
-                    report(&events, "Raumaktion fehlgeschlagen", format!("{error:#}"));
+                    report(&events, "Aktion fehlgeschlagen", format!("{error:#}"));
                 }
             }
         }
@@ -171,10 +174,15 @@ fn finish_sign_in(result: Result<Active>, context: &str, events: &Events) -> Opt
     }
 }
 
-async fn build_client(config: &CoreConfig, homeserver: &str) -> Result<Client> {
+async fn build_client(config: &CoreConfig, homeserver: &str, passphrase: &str) -> Result<Client> {
     Client::builder()
         .server_name_or_homeserver_url(homeserver)
-        .sqlite_store(store::sdk_store(&config.data_dir), None)
+        .sqlite_store(store::sdk_store(&config.data_dir), Some(passphrase))
+        .with_encryption_settings(EncryptionSettings {
+            auto_enable_cross_signing: true,
+            backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+            auto_enable_backups: true,
+        })
         .build()
         .await
         .context("Homeserver nicht erreichbar")
@@ -186,39 +194,68 @@ async fn login(
     username: &str,
     password: &str,
 ) -> Result<Client> {
-    if store::load(&config.data_dir)?.is_some() {
+    if store::load_account(&config.data_dir)?.is_some() {
         bail!(
             "Es liegt eine gespeicherte Sitzung vor. Bitte zuerst wiederherstellen und abmelden."
         );
     }
     // Reste eines früheren Versuchs gehören zu einem anderen Gerät.
-    store::clear(&config.data_dir)?;
-    let client = build_client(config, homeserver).await?;
+    store::clear(&config.data_dir).await?;
+    match sign_in(config, homeserver, username, password).await {
+        Ok(client) => Ok(client),
+        Err(error) => match store::clear(&config.data_dir).await {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(error.context(format!("Aufräumen scheiterte: {cleanup}"))),
+        },
+    }
+}
+
+async fn sign_in(
+    config: &CoreConfig,
+    homeserver: &str,
+    username: &str,
+    password: &str,
+) -> Result<Client> {
+    let mut account = Account {
+        homeserver: homeserver.to_owned(),
+        id: store::random_hex()?,
+    };
+    let mut secrets = Secrets {
+        store_passphrase: store::random_hex()?,
+        session: None,
+    };
+    // Vor der Anmeldung schreiben: ohne Schlüsselspeicher entsteht so kein
+    // verwaistes Gerät auf dem Server.
+    store::save_account(&config.data_dir, &account)?;
+    store::save_secrets(&config.data_dir, &account.id, &secrets).await?;
+
+    let client = build_client(config, homeserver, &secrets.store_passphrase).await?;
     client
         .matrix_auth()
         .login_username(username, password)
         .initial_device_display_name("Rust Matrix Client")
         .await?;
-    let session = client
-        .matrix_auth()
-        .session()
-        .ok_or_else(|| anyhow!("keine Sitzung nach der Anmeldung"))?;
-    store::save(
-        &config.data_dir,
-        &SavedSession {
-            homeserver: client.homeserver().to_string(),
-            session,
-        },
-    )?;
+    secrets.session = client.matrix_auth().session();
+    if secrets.session.is_none() {
+        bail!("keine Sitzung nach der Anmeldung");
+    }
+    store::save_secrets(&config.data_dir, &account.id, &secrets).await?;
+    account.homeserver = client.homeserver().to_string();
+    store::save_account(&config.data_dir, &account)?;
     Ok(client)
 }
 
 async fn restore(config: &CoreConfig) -> Result<Option<Client>> {
-    let Some(saved) = store::load(&config.data_dir)? else {
+    let Some(account) = store::load_account(&config.data_dir)? else {
         return Ok(None);
     };
-    let client = build_client(config, &saved.homeserver).await?;
-    client.restore_session(saved.session).await?;
+    let secrets = store::load_secrets(&config.data_dir, &account.id).await?;
+    let Some(session) = secrets.session else {
+        store::clear(&config.data_dir).await?;
+        return Ok(None);
+    };
+    let client = build_client(config, &account.homeserver, &secrets.store_passphrase).await?;
+    client.restore_session(session).await?;
     Ok(Some(client))
 }
 
@@ -251,12 +288,27 @@ async fn activate(
     );
     tasks.spawn(supervise_sync(client.clone(), sync.clone(), events.clone()));
     tasks.spawn(rooms::watch(sync.room_list_service(), events.clone()));
+    let verification = Flow::default();
+    let (incoming_tx, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    crypto::listen(&client, incoming_tx);
+    let flow = verification.clone();
+    let flow_events = events.clone();
+    tasks.spawn(async move {
+        let mut running = JoinSet::new();
+        while let Some(request) = incoming.recv().await {
+            // Eine neue Anfrage löst die alte ab.
+            running.abort_all();
+            running.spawn(crypto::drive(flow.clone(), request, flow_events.clone()));
+        }
+    });
+    tasks.spawn(crypto::watch_status(client.clone(), events.clone()));
     sync.start().await;
 
     Ok(Active {
         client,
         sync,
         open_rooms: HashMap::new(),
+        verification,
         tasks,
     })
 }
@@ -325,6 +377,29 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
             open_room(session, &room_id)?
                 .send_text(body, reply_to)
                 .await?;
+        }
+        Command::RequestVerification => {
+            let request = crypto::request(&session.client).await?;
+            session.tasks.spawn(crypto::drive(
+                session.verification.clone(),
+                request,
+                events.clone(),
+            ));
+        }
+        Command::AcceptVerification => session.verification.accept().await?,
+        Command::ConfirmVerification => session.verification.confirm().await?,
+        Command::CancelVerification => session.verification.cancel().await?,
+        Command::Recover { secret } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(crypto::recover(client, secret, events.clone()));
+        }
+        Command::EnableRecovery => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(crypto::enable_recovery(client, events.clone()));
         }
         Command::Login { .. } | Command::RestoreSession | Command::Logout | Command::Shutdown => {
             unreachable!("wird in `run` behandelt")

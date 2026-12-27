@@ -7,8 +7,9 @@ use std::{
 };
 
 use rmc_core::{
-    Command, CoreEvent, ListDiff, Message, Reaction, ReplyPreview, RoomSummary, SendState,
-    SessionState, SyncState, TimelineItem, TimelineKind,
+    Command, CoreEvent, Emoji, ListDiff, Message, Reaction, RecoveryState, ReplyPreview,
+    RoomSummary, Secret, SendState, SessionState, SyncState, TimelineItem, TimelineKind,
+    VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -105,6 +106,10 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
             }),
             CoreEvent::Sync(SyncState::Running),
             CoreEvent::RoomList(vec![ListDiff::Reset { values: rooms() }]),
+            CoreEvent::Encryption {
+                device_verified: false,
+                recovery: RecoveryState::Incomplete,
+            },
         ]
     };
     match command {
@@ -153,6 +158,36 @@ fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
                 diffs: vec![ListDiff::PushBack { value }],
             }]
         }
+        Command::RequestVerification | Command::AcceptVerification => {
+            let emojis = [
+                ("🐶", "Dog"),
+                ("🔑", "Key"),
+                ("🚀", "Rocket"),
+                ("🌍", "Globe"),
+            ]
+            .map(|(symbol, description)| Emoji {
+                symbol: symbol.into(),
+                description: description.into(),
+            });
+            vec![CoreEvent::Verification(VerificationState::Emojis(
+                emojis.into(),
+            ))]
+        }
+        Command::ConfirmVerification | Command::Recover { .. } => vec![
+            CoreEvent::Verification(VerificationState::Done),
+            CoreEvent::Encryption {
+                device_verified: true,
+                recovery: RecoveryState::Enabled,
+            },
+        ],
+        Command::CancelVerification => {
+            vec![CoreEvent::Verification(VerificationState::Cancelled {
+                reason: "Vom Nutzer abgebrochen".into(),
+            })]
+        }
+        Command::EnableRecovery => vec![CoreEvent::RecoveryKey {
+            key: Secret("DEMO 1234 5678 9abc".into()),
+        }],
         Command::CloseRoom { .. } | Command::PaginateBack { .. } | Command::Shutdown => Vec::new(),
     }
 }

@@ -1,7 +1,7 @@
 //! Raumliste.
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::Input,
 };
@@ -81,8 +81,7 @@ impl AppView {
                         Button::new("logout")
                             .ghost()
                             .small()
-                            .icon(IconName::CircleX)
-                            .tooltip("Abmelden")
+                            .label("Abmelden")
                             .on_click(cx.listener(|this, _, _, _| (this.send)(Command::Logout))),
                     ),
             )
