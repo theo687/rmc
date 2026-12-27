@@ -67,7 +67,7 @@ jobs:
       - name: Programme einsammeln
         shell: bash
         run: |
-          mkdir -p dist
+          mkdir -p dist smoke
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
           found=0
@@ -83,6 +83,35 @@ jobs:
           fi
           cp LICENSE dist/
           ls -l dist
+
+      # Startet die App mit Testdaten und prüft, dass nach 20 s ein Fenster offen ist.
+      - name: Starttest (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath dist\rmc-desktop.exe -ArgumentList "--demo" -PassThru `
+            -RedirectStandardError smoke\stderr.txt -RedirectStandardOutput smoke\stdout.txt
+          Start-Sleep -Seconds 20
+          $app.Refresh()
+          Get-Content smoke\stderr.txt, smoke\stdout.txt
+          if ($app.HasExited) { throw "rmc-desktop hat sich beendet, Exit-Code $($app.ExitCode)" }
+          "Fenstertitel: $($app.MainWindowTitle)"
+          "Working Set: {0:N0} MB, Private Bytes: {1:N0} MB" -f ($app.WorkingSet64 / 1MB), ($app.PrivateMemorySize64 / 1MB)
+          $hasWindow = $app.MainWindowHandle -ne 0
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $img.Save("$PWD\smoke\screenshot.png")
+          Stop-Process -Id $app.Id
+          if (-not $hasWindow) { throw "rmc-desktop läuft, hat aber kein Fenster geöffnet" }
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && !cancelled()
+        with:
+          name: starttest-windows
+          path: smoke/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
