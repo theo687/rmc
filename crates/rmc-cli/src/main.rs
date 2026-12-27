@@ -9,6 +9,7 @@ use std::thread;
 
 use rmc_core::{
     Command, CoreConfig, CoreEvent, CoreHandle, RoomSummary, TimelineItem, TimelineKind,
+    VerificationState,
 };
 
 const HELP: &str = "\
@@ -22,6 +23,10 @@ Befehle:
   send <text>                     Nachricht senden
   reply <nr> <text>               auf die Nachricht <nr> antworten
   close                           Raum schließen
+  verify                          andere eigene Geräte um Verifizierung bitten
+  accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
+  backup                          Schlüssel-Backup einrichten
+  recover                         Backup laden (Schlüssel aus RMC_RECOVERY_KEY oder Abfrage)
   logout                          abmelden und lokale Daten löschen
   quit                            beenden";
 
@@ -68,6 +73,15 @@ fn main() {
             "login" => login(rest),
             "restore" => Some(Command::RestoreSession),
             "logout" => Some(Command::Logout),
+            "verify" => Some(Command::RequestVerification),
+            "accept" => Some(Command::AcceptVerification),
+            "match" => Some(Command::ConfirmVerification),
+            "cancel" => Some(Command::CancelVerification),
+            "backup" => Some(Command::EnableRecovery),
+            "recover" => std::env::var("RMC_RECOVERY_KEY")
+                .ok()
+                .or_else(|| rpassword::prompt_password("Wiederherstellungsschlüssel: ").ok())
+                .map(|secret| Command::Recover { secret }),
             "rooms" => {
                 print_rooms(&view.rooms);
                 continue;
@@ -164,6 +178,21 @@ fn handle(view: &mut View, event: CoreEvent) {
             ..
         } => println!("* Blättern: lädt={loading} Anfang erreicht={reached_start}"),
         CoreEvent::Error { message } => println!("! {message}"),
+        CoreEvent::Encryption {
+            device_verified,
+            recovery,
+        } => println!("* Verschlüsselung: verifiziert={device_verified} Backup={recovery:?}"),
+        CoreEvent::Verification(VerificationState::Emojis(emojis)) => {
+            println!("* Emojis vergleichen, dann 'match' oder 'cancel':");
+            for emoji in emojis {
+                println!("    {} {}", emoji.symbol, emoji.description);
+            }
+        }
+        CoreEvent::Verification(state) => println!("* Verifizierung: {state:?}"),
+        CoreEvent::RecoveryKey { key } => println!(
+            "* Wiederherstellungsschlüssel, jetzt sicher notieren: {}",
+            key.0
+        ),
     }
 }
 

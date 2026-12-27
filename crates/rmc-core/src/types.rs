@@ -39,6 +39,20 @@ pub enum Command {
         /// `TimelineItem::key` der beantworteten Nachricht.
         reply_to: Option<String>,
     },
+    /// Die eigenen anderen Geräte um Verifizierung bitten.
+    RequestVerification,
+    /// Eine eingehende Anfrage annehmen.
+    AcceptVerification,
+    /// Die Emojis stimmen überein.
+    ConfirmVerification,
+    /// Verifizierung abbrechen (auch bei abweichenden Emojis).
+    CancelVerification,
+    /// Schlüssel-Backup mit Wiederherstellungsschlüssel oder Passphrase laden.
+    Recover {
+        secret: String,
+    },
+    /// Cross-Signing-Geheimnisse und Schlüssel-Backup einrichten.
+    EnableRecovery,
     Shutdown,
 }
 
@@ -74,6 +88,12 @@ impl fmt::Debug for Command {
                 .debug_struct("SendText")
                 .field("room_id", room_id)
                 .finish_non_exhaustive(),
+            Self::RequestVerification => f.write_str("RequestVerification"),
+            Self::AcceptVerification => f.write_str("AcceptVerification"),
+            Self::ConfirmVerification => f.write_str("ConfirmVerification"),
+            Self::CancelVerification => f.write_str("CancelVerification"),
+            Self::Recover { .. } => f.write_str("Recover"),
+            Self::EnableRecovery => f.write_str("EnableRecovery"),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -99,6 +119,60 @@ pub enum CoreEvent {
     Error {
         message: String,
     },
+    /// Stand der Verschlüsselung dieses Geräts.
+    Encryption {
+        device_verified: bool,
+        recovery: RecoveryState,
+    },
+    Verification(VerificationState),
+    /// Einmalig nach `EnableRecovery`. Muss dem Nutzer angezeigt werden.
+    RecoveryKey {
+        key: Secret,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryState {
+    Unknown,
+    /// Noch kein Backup eingerichtet.
+    Disabled,
+    Enabled,
+    /// Backup vorhanden, aber dieses Gerät braucht noch den Schlüssel.
+    Incomplete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerificationState {
+    Requested {
+        user_id: String,
+        /// Leer, solange noch kein Gerät geantwortet hat.
+        device_id: String,
+        /// `true`: ein anderes Gerät fragt an, `AcceptVerification` erwartet.
+        incoming: bool,
+    },
+    /// Vergleichen, dann `ConfirmVerification` oder `CancelVerification`.
+    Emojis(Vec<Emoji>),
+    Done,
+    Cancelled {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Emoji {
+    pub symbol: String,
+    /// Englische Bezeichnung laut Matrix-Spezifikation.
+    pub description: String,
+}
+
+/// Geheimnis zur Anzeige; erscheint nicht in Debug-Ausgaben.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(…)")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
