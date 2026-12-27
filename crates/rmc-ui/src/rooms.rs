@@ -11,7 +11,7 @@ use crate::{
         Colors, Glyph, RADIUS, RADIUS_LARGE, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE,
         TypeScale as _, colors,
     },
-    widgets::{Shape, avatar, choice, corner_dot, edge_fade, glyph, icon_button, unread_badge},
+    widgets::{Shape, choice, corner_dot, edge_fade, glyph, icon_button, unread_badge},
 };
 
 /// Alle Zeilen sind gleich hoch, das verlangt `uniform_list`.
@@ -320,15 +320,17 @@ impl AppView {
         let unread = room.unread > 0;
         let news = unread || room.is_invite;
         let id = room.id.clone();
-        let face = avatar(
-            &room.id,
-            &room.name,
-            px(44.),
-            Shape::of_room(room.is_direct),
-            cx,
-        )
-        .relative()
-        .when(!wide && news, |face| face.child(corner_dot(cx)));
+        let face = self
+            .face(
+                room.avatar_url.as_deref(),
+                &room.id,
+                &room.name,
+                px(44.),
+                Shape::of_room(room.is_direct),
+                cx,
+            )
+            .relative()
+            .when(!wide && news, |face| face.child(corner_dot(cx)));
 
         let row = div()
             .id(SharedString::from(room.id.clone()))
@@ -361,16 +363,25 @@ impl AppView {
     }
 }
 
+/// Letzte Nachricht mit Absender. In Direktnachrichten ist der Name überflüssig.
+fn preview_line(room: &RoomSummary) -> String {
+    let Some(text) = room.last_message.as_deref().map(format::first_line) else {
+        return String::new();
+    };
+    match &room.last_sender {
+        _ if room.last_is_own => format!("Du: {text}"),
+        Some(sender) if !room.is_direct => format!("{sender}: {text}"),
+        _ => text,
+    }
+}
+
 /// Name, Zeit, Vorschau und Zähler einer Raumzeile.
 fn room_text(room: &RoomSummary, news: bool, c: &Colors, cx: &App) -> Div {
     let unread = room.unread > 0;
     let preview = if room.is_invite {
         "Du bist eingeladen".to_owned()
     } else {
-        room.last_message
-            .as_deref()
-            .map(format::first_line)
-            .unwrap_or_default()
+        preview_line(room)
     };
     let when = room.last_activity_ms.map(format::recent);
     let mention = (unread && room.mentions > 0).then(|| {

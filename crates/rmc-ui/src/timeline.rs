@@ -16,7 +16,7 @@ use crate::{
         Colors, EMOJI_WEIGHT, Glyph, HEADER_HEIGHT, RADIUS, RADIUS_JOINT, RADIUS_LARGE, TEXT_BODY,
         TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL, TypeScale as _, colors, tone,
     },
-    widgets::{Shape, avatar, edge_fade, glyph, icon_button, placeholder},
+    widgets::{Shape, edge_fade, glyph, icon_button, placeholder},
 };
 
 /// Zeilen vom Anfang, ab denen ältere Nachrichten geladen werden.
@@ -148,7 +148,8 @@ impl AppView {
             .flex()
             .items_center()
             .gap_3()
-            .child(avatar(
+            .child(self.face(
+                room.avatar_url.as_deref(),
                 &room.id,
                 &room.name,
                 px(40.),
@@ -511,7 +512,8 @@ impl AppView {
             if place.continues {
                 div().flex_none().w(px(32.))
             } else {
-                avatar(
+                self.face(
+                    message.sender_avatar.as_deref(),
                     &message.sender_id,
                     &message.sender_name,
                     px(32.),

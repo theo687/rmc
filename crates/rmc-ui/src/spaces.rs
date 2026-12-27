@@ -9,8 +9,8 @@ use crate::{
     rooms::RAIL_WIDTH,
     theme::{Glyph, RADIUS, TEXT_TITLE, TypeScale as _, colors},
     widgets::{
-        DIALOG_BUTTON, Look, Shape, avatar, corner_dot, dialog_actions, dialog_card, glyph,
-        icon_button, pill,
+        DIALOG_BUTTON, Look, Shape, corner_dot, dialog_actions, dialog_card, glyph, icon_button,
+        pill,
     },
 };
 
@@ -43,7 +43,14 @@ impl AppView {
             _ => px(40.),
         };
         let face = match space {
-            Some(space) => avatar(&space.id, name, size, Shape::Room, cx),
+            Some(space) => self.face(
+                space.avatar_url.as_deref(),
+                &space.id,
+                name,
+                size,
+                Shape::Room,
+                cx,
+            ),
             None => div()
                 .size(size)
                 .flex()
@@ -223,7 +230,8 @@ impl AppView {
             .gap_5()
             .p_6()
             .text_center()
-            .child(avatar(
+            .child(self.face(
+                room.avatar_url.as_deref(),
                 &room.id,
                 &room.name,
                 px(80.),

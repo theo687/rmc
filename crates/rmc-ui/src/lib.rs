@@ -2,6 +2,7 @@
 
 mod app;
 mod attachments;
+mod avatars;
 mod background;
 mod crypto;
 pub mod demo;

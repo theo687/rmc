@@ -82,7 +82,7 @@ pub(crate) fn is_only_file_name(body: &str, attachment: &Attachment) -> bool {
 }
 
 /// Erkennt das Format am Inhalt. SVG wird bewusst nicht dargestellt.
-fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
         [0xff, 0xd8, 0xff, ..] => Some(ImageFormat::Jpeg),

@@ -16,7 +16,7 @@ use crate::{
         TypeScale as _, colors,
     },
     themes::{self, THEMES, ThemeDef},
-    widgets::{Look, Shape, avatar, edge_fade, glyph, icon_button, pill},
+    widgets::{Look, Shape, edge_fade, glyph, icon_button, pill},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,13 +456,19 @@ impl AppView {
             .flex()
             .items_center()
             .gap(px(14.))
-            .child(avatar(
-                user_id,
-                format::local_part(user_id),
-                px(56.),
-                Shape::Person,
-                cx,
-            ))
+            .child(
+                self.face(
+                    self.profile.1.as_deref(),
+                    user_id,
+                    self.profile
+                        .0
+                        .as_deref()
+                        .unwrap_or_else(|| format::local_part(user_id)),
+                    px(56.),
+                    Shape::Person,
+                    cx,
+                ),
+            )
             .child(
                 div()
                     .flex_1()
@@ -472,7 +478,7 @@ impl AppView {
                             .truncate()
                             .type_scale(TEXT_HEAD)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(user_id.to_owned()),
+                            .child(self.profile.0.clone().unwrap_or_else(|| user_id.to_owned())),
                     )
                     .child(
                         div()

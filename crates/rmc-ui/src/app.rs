@@ -17,6 +17,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     attachments::Thumbnails,
+    avatars::Avatars,
     background::Backdrop,
     crypto::CryptoState,
     rooms::RoomFilter,
@@ -74,6 +75,9 @@ pub(crate) struct AppView {
     pub confirm_leave: bool,
     pub confirm_logout: bool,
     pub thumbnails: Thumbnails,
+    pub avatars: Avatars,
+    /// Anzeigename und Bild des eigenen Kontos.
+    pub profile: (Option<String>, Option<String>),
     /// Kurze Erfolgsmeldung, etwa nach dem Speichern.
     pub notice: Option<SharedString>,
     pub open: OpenRooms,
@@ -204,6 +208,8 @@ impl AppView {
             confirm_leave: false,
             confirm_logout: false,
             thumbnails: Thumbnails::default(),
+            avatars: Avatars::default(),
+            profile: (None, None),
             notice: None,
             open: OpenRooms::default(),
             reply_to: None,
@@ -259,6 +265,8 @@ impl AppView {
                     self.message_search = None;
                     self.notice = None;
                     self.thumbnails.clear(cx);
+                    self.avatars.clear(cx);
+                    self.profile = (None, None);
                     self.open.clear();
                     self.reply_to = None;
                     self.editing = None;
@@ -315,8 +323,11 @@ impl AppView {
             }
             CoreEvent::Verification(state) => self.crypto.verification = Some(state),
             CoreEvent::RecoveryKey { key } => self.crypto.recovery_key = Some(key.0),
-            // Noch ohne Darstellung.
-            CoreEvent::Avatar { .. } | CoreEvent::Profile { .. } => {}
+            CoreEvent::Avatar { url, data } => self.avatars.fill(url, data),
+            CoreEvent::Profile {
+                display_name,
+                avatar_url,
+            } => self.profile = (display_name, avatar_url),
             CoreEvent::Spaces(spaces) => {
                 if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
                     self.space = None;

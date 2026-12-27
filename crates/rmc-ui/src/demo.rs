@@ -367,11 +367,11 @@ fn rooms() -> Vec<RoomSummary> {
         .map(|room| RoomSummary {
             id: room.id.into(),
             name: room.name.into(),
-            avatar_url: None,
+            avatar_url: (room.name == "Raspberry Pi").then(|| "mxc://demo/bild".into()),
             unread: room.unread,
             mentions: room.mentions,
             last_message: Some(room.preview.into()),
-            last_sender: None,
+            last_sender: (room.name != "Anna").then(|| "Anna".into()),
             last_is_own: false,
             last_activity_ms: Some(now - room.age * 60_000),
             is_direct: room.name == "Anna",
@@ -644,10 +644,13 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 incomplete: false,
             }]
         }
+        Command::FetchAvatar { url } => vec![CoreEvent::Avatar {
+            url,
+            data: Some(Arc::new(DEMO_IMAGE.to_vec())),
+        }],
         Command::SendFile { .. }
         | Command::CloseRoom { .. }
         | Command::PaginateBack { .. }
-        | Command::FetchAvatar { .. }
         | Command::Shutdown => Vec::new(),
     }
 }

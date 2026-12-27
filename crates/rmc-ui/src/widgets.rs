@@ -25,6 +25,13 @@ impl Shape {
     pub fn of_room(is_direct: bool) -> Self {
         if is_direct { Self::Person } else { Self::Room }
     }
+
+    pub fn radius(self, size: Pixels) -> Pixels {
+        match self {
+            Self::Person => size * 0.5,
+            Self::Room => size * 0.3,
+        }
+    }
 }
 
 pub(crate) fn glyph(glyph: Glyph, size: Pixels) -> Icon {
@@ -39,10 +46,7 @@ pub(crate) fn avatar(id: &str, name: &str, size: Pixels, shape: Shape, cx: &App)
         .flex()
         .items_center()
         .justify_center()
-        .rounded(match shape {
-            Shape::Person => size * 0.5,
-            Shape::Room => size * 0.3,
-        })
+        .rounded(shape.radius(size))
         .bg(tone.fill)
         .text_color(tone.ink)
         .text_size(size * 0.39)
