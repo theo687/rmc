@@ -386,6 +386,9 @@ pub struct Message {
     pub sender_id: String,
     pub sender_name: String,
     pub body: String,
+    /// HTML der Nachricht, falls sie formatiert ist; vor dem Anzeigen durch
+    /// [`crate::display_html`] schicken.
+    pub formatted: Option<String>,
     /// Millisekunden seit Unix-Epoche.
     pub timestamp_ms: u64,
     pub is_own: bool,

@@ -24,6 +24,7 @@ use matrix_sdk_ui::timeline::{
 use tokio::task::JoinSet;
 
 use crate::engine::{Events, emit, report};
+use crate::html;
 use crate::media;
 use crate::{
     CoreEvent, ListDiff, Message, Reaction, ReplyPreview, SendState, TimelineItem, TimelineKind,
@@ -391,6 +392,10 @@ fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
         sender_id: event.sender().to_string(),
         sender_name,
         body,
+        formatted: match &content.kind {
+            MsgLikeKind::Message(message) => html::formatted_body(message.msgtype()),
+            _ => None,
+        },
         timestamp_ms: event.timestamp().get().into(),
         is_own: event.is_own(),
         edited,
