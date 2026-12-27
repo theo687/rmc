@@ -1,6 +1,5 @@
 //! Chatansicht: Kopfzeile, virtualisierte Timeline und Eingabefeld.
 
-use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -13,7 +12,7 @@ use rmc_core::{AttachmentKind, Message, SendState, TimelineItem, TimelineKind};
 use crate::attachments::is_only_file_name;
 use crate::{
     app::{AppView, ReplyTarget},
-    format,
+    format, message_body,
     rooms::avatar,
 };
 
@@ -326,12 +325,7 @@ impl AppView {
                     .min_w_0()
                     .children(header)
                     .children(quote)
-                    // Reiner Text: fremde Inhalte lösen weder Markdown noch Nachladen aus.
-                    .children(
-                        show_body.then(|| {
-                            SelectableText::new(key, message.body.clone()).in_paint_order()
-                        }),
-                    )
+                    .children(show_body.then(|| message_body::render(&key, message, cx)))
                     .children(attachment)
                     .children(
                         status.map(|(text, color)| div().text_xs().text_color(color).child(text)),
