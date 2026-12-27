@@ -34,6 +34,8 @@ pub struct Timeline {
     pub items: Vec<TimelineItem>,
     pub loading: bool,
     pub reached_start: bool,
+    /// Auch Nachrichten anderer dürfen gelöscht werden.
+    pub delete_others: bool,
     /// Länge und Anzahl der Anfragen ohne Fortschritt, verhindert Endlosschleifen.
     requested_at: (usize, u8),
 }
@@ -97,6 +99,17 @@ impl Timeline {
         previous.sender_id == current.sender_id
             && current.reply_to.is_none()
             && current.timestamp_ms.saturating_sub(previous.timestamp_ms) < GROUP_WINDOW_MS
+    }
+
+    /// Schlüssel der Nachricht, die gerade unten dazukam. Beim ersten Laden
+    /// und bei ganzen Stapeln gibt es keine.
+    pub fn pushed_message(&self, before: usize, ops: &[ListOp]) -> Option<&str> {
+        let pushed = matches!(ops, [ListOp::Splice { start, removed: 0, added: 1 }]
+            if *start == before && before > 0);
+        self.items
+            .last()
+            .filter(|item| pushed && matches!(item.kind, TimelineKind::Message(_)))
+            .map(|item| item.key.as_str())
     }
 
     /// Liefert `true`, wenn jetzt ältere Nachrichten angefragt werden sollen.
@@ -172,8 +185,11 @@ mod tests {
             kind: TimelineKind::Message(Message {
                 sender_id: sender.into(),
                 sender_name: sender.into(),
+                sender_avatar: None,
                 body: "x".into(),
                 formatted: None,
+                mentioned: false,
+                mention_names: Default::default(),
                 timestamp_ms,
                 is_own: false,
                 edited: false,
@@ -208,6 +224,25 @@ mod tests {
         );
         assert!(timeline.is_continuation(1));
         assert!(!timeline.is_continuation(0));
+    }
+
+    #[test]
+    fn only_single_new_messages_are_fresh() {
+        let mut timeline = Timeline::default();
+        let mut push = |key: &str| {
+            let before = timeline.items.len();
+            let ops = timeline.apply(ListDiff::PushBack {
+                value: message(key, "a", 1),
+            });
+            timeline.pushed_message(before, &ops).map(str::to_owned)
+        };
+        assert_eq!(push("a"), None, "erstes Laden");
+        assert_eq!(push("b").as_deref(), Some("b"));
+        let before = timeline.items.len();
+        let ops = timeline.apply(ListDiff::PushFront {
+            value: message("alt", "a", 0),
+        });
+        assert_eq!(timeline.pushed_message(before, &ops), None);
     }
 
     #[test]

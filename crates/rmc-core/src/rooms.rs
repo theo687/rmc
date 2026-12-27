@@ -57,22 +57,54 @@ async fn summarize(room: Room) -> RoomSummary {
         },
     };
     let server_counts = room.unread_notification_counts();
+    let latest = room.latest_event();
+    let (last_sender, last_is_own) = sender(&room, &latest).await;
+    let is_direct = room.is_direct().await.unwrap_or(false);
+    let mut avatar_url = room.avatar_url();
+    // Direktnachrichten haben meist kein eigenes Raumbild.
+    if avatar_url.is_none()
+        && is_direct
+        && let [hero] = room.heroes().await.as_slice()
+    {
+        avatar_url = hero.avatar_url.clone();
+    }
     RoomSummary {
         id: room.room_id().to_string(),
         name,
-        avatar_url: room.avatar_url().map(|url| url.to_string()),
+        avatar_url: avatar_url.map(|url| url.to_string()),
         unread: room
             .num_unread_messages()
             .max(server_counts.notification_count),
         mentions: room
             .num_unread_mentions()
             .max(server_counts.highlight_count),
-        last_message: preview(&room.latest_event()),
+        last_message: preview(&latest),
+        last_sender,
+        last_is_own,
         last_activity_ms: room.latest_event_timestamp().map(|ts| ts.get().into()),
-        is_direct: room.is_direct().await.unwrap_or(false),
+        is_direct,
         is_encrypted: room.encryption_state().is_encrypted(),
         is_invite: room.state() == matrix_sdk::RoomState::Invited,
     }
+}
+
+/// Anzeigename des Absenders der Vorschau und ob es das eigene Konto ist.
+async fn sender(room: &Room, latest: &LatestEventValue) -> (Option<String>, bool) {
+    let user_id = match latest {
+        LatestEventValue::Remote(event) => event.sender(),
+        LatestEventValue::LocalIsSending(_)
+        | LatestEventValue::LocalCannotBeSent(_)
+        | LatestEventValue::LocalHasBeenSent { .. } => Some(room.own_user_id().to_owned()),
+        _ => None,
+    };
+    let Some(user_id) = user_id else {
+        return (None, false);
+    };
+    let name = match room.get_member_no_sync(&user_id).await {
+        Ok(Some(member)) => member.name().to_owned(),
+        _ => user_id.localpart().to_owned(),
+    };
+    (Some(name), user_id == room.own_user_id())
 }
 
 fn preview(latest: &LatestEventValue) -> Option<String> {

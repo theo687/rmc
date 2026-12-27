@@ -12,6 +12,7 @@ mod engine;
 mod html;
 mod markdown;
 mod media;
+mod mentions;
 mod notify;
 mod rooms;
 mod search;
@@ -24,8 +25,11 @@ use std::thread;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-pub use html::{SPOILER_LINK, display_html, is_safe_link};
+pub use html::{
+    MentionMarks, SPOILER_LINK, display_html, has_inline_code, is_safe_link, plain_html,
+};
 pub use markdown::markdown_html;
+pub use mentions::MentionNames;
 pub use types::*;
 
 /// Sendeseite zum Kern. Wird der letzte Handle verworfen, beendet sich der Kern.
