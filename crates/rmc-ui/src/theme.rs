@@ -162,6 +162,18 @@ impl Colors {
     }
 }
 
+/// Farbe als `#rrggbb`, etwa für HTML.
+pub(crate) fn hex(color: Hsla) -> String {
+    let color = color.to_rgb();
+    let byte = |channel: f32| (channel * 255.).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(color.r),
+        byte(color.g),
+        byte(color.b)
+    )
+}
+
 pub(crate) fn colors(cx: &App) -> Colors {
     *cx.global::<Colors>()
 }
@@ -309,6 +321,7 @@ glyphs! {
     Send => "send",
     Settings => "settings",
     Shield => "shield",
+    Trash => "trash",
     Video => "video",
     Warn => "warn",
 }

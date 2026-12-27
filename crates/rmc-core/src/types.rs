@@ -4,6 +4,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::mentions::MentionNames;
+
 /// Startkonfiguration des Kerns.
 #[derive(Clone, Debug)]
 pub struct CoreConfig {
@@ -45,6 +47,12 @@ pub enum Command {
         room_id: String,
         key: String,
         body: String,
+    },
+    /// Nachricht für alle löschen: eigene immer, fremde nur mit dem Recht aus
+    /// `CoreEvent::RoomPermissions`.
+    DeleteMessage {
+        room_id: String,
+        key: String,
     },
     /// Eigene Reaktion setzen oder, falls vorhanden, zurücknehmen.
     ToggleReaction {
@@ -141,6 +149,11 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
+            Self::DeleteMessage { room_id, key } => f
+                .debug_struct("DeleteMessage")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish(),
             Self::ToggleReaction { room_id, key, .. } => f
                 .debug_struct("ToggleReaction")
                 .field("room_id", room_id)
@@ -200,6 +213,13 @@ pub enum CoreEvent {
         room_id: String,
         loading: bool,
         reached_start: bool,
+    },
+    /// Rechte des eigenen Kontos in einem geöffneten Raum; kommt nach dem
+    /// Öffnen und bei jeder Änderung.
+    RoomPermissions {
+        room_id: String,
+        /// Auch Nachrichten anderer dürfen gelöscht werden.
+        delete_others: bool,
     },
     Error {
         message: String,
@@ -411,6 +431,10 @@ pub struct Message {
     /// HTML der Nachricht, falls sie formatiert ist; vor dem Anzeigen durch
     /// [`crate::display_html`] schicken.
     pub formatted: Option<String>,
+    /// Die Nachricht erwähnt das eigene Konto. Bei eigenen Nachrichten `false`.
+    pub mentioned: bool,
+    /// Woran Erwähnungen im Text zu erkennen sind, für [`crate::display_html`].
+    pub mention_names: MentionNames,
     /// Millisekunden seit Unix-Epoche.
     pub timestamp_ms: u64,
     pub is_own: bool,

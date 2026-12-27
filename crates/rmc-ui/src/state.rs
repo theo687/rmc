@@ -34,6 +34,8 @@ pub struct Timeline {
     pub items: Vec<TimelineItem>,
     pub loading: bool,
     pub reached_start: bool,
+    /// Auch Nachrichten anderer dürfen gelöscht werden.
+    pub delete_others: bool,
     /// Länge und Anzahl der Anfragen ohne Fortschritt, verhindert Endlosschleifen.
     requested_at: (usize, u8),
 }
@@ -186,6 +188,8 @@ mod tests {
                 sender_avatar: None,
                 body: "x".into(),
                 formatted: None,
+                mentioned: false,
+                mention_names: Default::default(),
                 timestamp_ms,
                 is_own: false,
                 edited: false,

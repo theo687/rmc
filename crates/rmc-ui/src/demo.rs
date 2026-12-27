@@ -9,9 +9,9 @@ use std::{
 };
 
 use rmc_core::{
-    Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Message, Reaction,
-    RecoveryState, ReplyPreview, RoomSummary, SearchHit, Secret, SendState, SessionState, Space,
-    SyncState, TimelineItem, TimelineKind, VerificationState,
+    Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, MentionNames, Message,
+    Reaction, RecoveryState, ReplyPreview, RoomSummary, SearchHit, Secret, SendState, SessionState,
+    Space, SyncState, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -22,8 +22,9 @@ const LOAD_TEST_MESSAGES: usize = 10_000;
 struct DemoRoom {
     id: &'static str,
     name: &'static str,
-    /// Letzte Nachricht und ihr Alter in Minuten.
+    /// Letzte Nachricht, ihr Absender und ihr Alter in Minuten.
     preview: &'static str,
+    sender: &'static str,
     age: u64,
     unread: u64,
     mentions: u64,
@@ -35,6 +36,7 @@ const ROOMS: [DemoRoom; 6] = [
         id: "!pi:demo",
         name: "Raspberry Pi",
         preview: "Läuft wieder, jede Nacht um drei.",
+        sender: "Du",
         age: 17,
         unread: 0,
         mentions: 0,
@@ -44,6 +46,7 @@ const ROOMS: [DemoRoom; 6] = [
         id: "!team:demo",
         name: "Projektteam",
         preview: "@du liest du noch gegen?",
+        sender: "Ben",
         age: 29,
         unread: 4,
         mentions: 1,
@@ -53,6 +56,7 @@ const ROOMS: [DemoRoom; 6] = [
         id: "!anna:demo",
         name: "Anna",
         preview: "Bis später!",
+        sender: "Du",
         age: 15,
         unread: 0,
         mentions: 0,
@@ -62,6 +66,7 @@ const ROOMS: [DemoRoom; 6] = [
         id: "!geo:demo",
         name: "Geopolitik",
         preview: "Neuer Artikel liegt im Raum.",
+        sender: "Mira",
         age: 115,
         unread: 1,
         mentions: 0,
@@ -70,8 +75,9 @@ const ROOMS: [DemoRoom; 6] = [
     DemoRoom {
         id: "!ai:demo",
         name: "Agentische Systeme",
-        preview: "Und wer prüft den zweiten?",
-        age: 1450,
+        preview: "@du so startet er:",
+        sender: "Anna",
+        age: 1440,
         unread: 0,
         mentions: 0,
         encrypted: true,
@@ -80,12 +86,15 @@ const ROOMS: [DemoRoom; 6] = [
         id: LOAD_TEST_ROOM,
         name: "Lasttest (10.000 Nachrichten)",
         preview: "#10000 Kurzes Update.",
+        sender: "Anna",
         age: 1530,
         unread: 0,
         mentions: 0,
         encrypted: true,
     },
 ];
+/// Hier darf man auch Nachrichten anderer löschen.
+const MODERATED_ROOM: &str = "!team:demo";
 const LOAD_TEST_ROOM: &str = "!load:demo";
 const BODIES: [&str; 6] = [
     "Kurzes Update.",
@@ -114,7 +123,20 @@ const FORMATTED: &str = "<h3>Stand zum Release</h3>\
     <pre><code class=\"language-rust\">fn main() {\n    println!(\"Hallo\");\n}\n</code></pre>\
     <table><thead><tr><th>Ziel</th><th>Status</th></tr></thead>\
     <tbody><tr><td>Windows</td><td>ok</td></tr></tbody></table>\
+    <p><a href=\"https://matrix.to/#/@ben:demo\">Ben</a> und @du sind erwähnt.</p>\
     <p><span data-mx-spoiler=\"Ende\">Der Gärtner war es.</span> 👍</p>";
+
+/// Woran Erwähnungen in den Testgesprächen zu erkennen sind.
+fn mention_names(is_own: bool) -> MentionNames {
+    let mut names: Vec<_> = ["Anna", "Ben", "Mira"]
+        .map(|name| (name.to_owned(), false))
+        .into();
+    names.push(("du".into(), !is_own));
+    MentionNames {
+        own_id: (!is_own).then(|| "@du:demo".into()),
+        names,
+    }
+}
 
 fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
     let (sender_id, sender_name, is_own) = match (index / 3) % 3 {
@@ -135,6 +157,8 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
             ),
             // Die letzte Nachricht zeigt, was an Formatierung möglich ist.
             formatted: (index + 1 == count).then(|| FORMATTED.into()),
+            mentioned: !is_own && index + 1 == count,
+            mention_names: mention_names(is_own),
             timestamp_ms: now - (count - index) as u64 * 60_000,
             is_own,
             edited: index % 37 == 5,
@@ -168,16 +192,20 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
 /// Eine Nachricht der Testgespräche; alles Übrige ergibt sich daraus.
 fn say(from: &str, now: u64, minutes: u64, body: &str) -> Message {
     let sender_id = format!("@{}:demo", from.to_lowercase());
+    let is_own = from == "Du";
+    let mention_names = mention_names(is_own);
     Message {
         sender_id,
         sender_name: from.into(),
         sender_avatar: None,
         body: body.into(),
         formatted: None,
+        mentioned: mention_names.find(body).iter().any(|&(_, me)| me),
+        mention_names,
         timestamp_ms: now - minutes * 60_000,
-        is_own: from == "Du",
+        is_own,
         edited: false,
-        editable: from == "Du",
+        editable: is_own,
         send_state: SendState::Sent,
         reactions: Vec::new(),
         reply_to: None,
@@ -203,6 +231,10 @@ fn report() -> Option<Attachment> {
         height: None,
     })
 }
+
+const AGENT_CODE: &str = "@du so startet er:\n\n```python\nfrom agent import Agent\n\n\
+                          for step in Agent(\"prüfer\").run():\n    print(step)\n```\n\n\
+                          Oder kurz:\n\n```\nmake run\n```";
 
 /// Gespräche und die Stelle, ab der sie ungelesen sind.
 fn messages(room: &str, now: u64) -> (Vec<Message>, Option<usize>) {
@@ -256,7 +288,7 @@ fn messages(room: &str, now: u64) -> (Vec<Message>, Option<usize>) {
                     ..say(
                         "Ben",
                         23,
-                        "Dann können wir das Backup wieder einschalten, oder?",
+                        "@du dann können wir das Backup wieder einschalten, oder?",
                     )
                 },
                 say("Du", 17, "Läuft wieder, jede Nacht um drei."),
@@ -274,7 +306,7 @@ fn messages(room: &str, now: u64) -> (Vec<Message>, Option<usize>) {
                     attachment: report(),
                     ..say("Ben", 37, "Bericht.pdf")
                 },
-                say("Du", 34, "Danke, ich lese den Bericht gleich."),
+                say("Du", 34, "Danke @Ben, ich lese den Bericht gleich."),
                 Message {
                     reactions: vec![reaction("👀", 1, false)],
                     ..say(
@@ -317,6 +349,10 @@ fn messages(room: &str, now: u64) -> (Vec<Message>, Option<usize>) {
                 Message {
                     reactions: vec![reaction("😂", 2, false)],
                     ..say("Du", 1450, "Und wer prüft den zweiten?")
+                },
+                Message {
+                    formatted: rmc_core::markdown_html(AGENT_CODE),
+                    ..say("Anna", 1440, AGENT_CODE)
                 },
             ],
             None,
@@ -371,8 +407,8 @@ fn rooms() -> Vec<RoomSummary> {
             unread: room.unread,
             mentions: room.mentions,
             last_message: Some(room.preview.into()),
-            last_sender: (room.name != "Anna").then(|| "Anna".into()),
-            last_is_own: false,
+            last_sender: Some(room.sender.into()),
+            last_is_own: room.sender == "Du",
             last_activity_ms: Some(now - room.age * 60_000),
             is_direct: room.name == "Anna",
             is_encrypted: room.encrypted,
@@ -412,6 +448,42 @@ impl Demo {
         vec![CoreEvent::Timeline {
             room_id,
             diffs: vec![ListDiff::Set { index, value }],
+        }]
+    }
+}
+
+impl Demo {
+    /// Ersetzt eine Nachricht durch den Platzhalter; nicht gesendete verschwinden.
+    fn delete(&mut self, room_id: String, key: &str) -> Vec<CoreEvent> {
+        let Some(items) = self.timelines.get_mut(&room_id) else {
+            return Vec::new();
+        };
+        let Some(index) = items.iter().position(|item| item.key == key) else {
+            return Vec::new();
+        };
+        let TimelineKind::Message(message) = &items[index].kind else {
+            return Vec::new();
+        };
+        if !message.is_own && room_id != MODERATED_ROOM {
+            return vec![CoreEvent::Error {
+                message: "In diesem Raum darfst du nur eigene Nachrichten löschen".into(),
+            }];
+        }
+        let diff = if message.send_state == SendState::Sent {
+            let value = TimelineItem {
+                key: key.to_owned(),
+                kind: TimelineKind::Notice {
+                    text: "Nachricht gelöscht".into(),
+                },
+            };
+            ListDiff::Set { index, value }
+        } else {
+            ListDiff::Remove { index }
+        };
+        diff.clone().apply(items);
+        vec![CoreEvent::Timeline {
+            room_id,
+            diffs: vec![diff],
         }]
     }
 }
@@ -503,6 +575,10 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                     diffs: vec![ListDiff::Reset { values }],
                     room_id: room_id.clone(),
                 },
+                CoreEvent::RoomPermissions {
+                    delete_others: room_id == MODERATED_ROOM,
+                    room_id: room_id.clone(),
+                },
                 CoreEvent::Pagination {
                     room_id,
                     loading: false,
@@ -585,6 +661,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 recovery: RecoveryState::Enabled,
             },
         ],
+        Command::DeleteMessage { room_id, key } => demo.delete(room_id, &key),
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
             message.formatted = rmc_core::markdown_html(&body);
             message.body = body;
@@ -666,4 +743,65 @@ pub fn start() -> (CommandSink, UnboundedReceiver<CoreEvent>) {
         }
     });
     (sink, receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(demo: &mut Demo, room_id: &str) {
+        let room_id = room_id.into();
+        respond(Command::OpenRoom { room_id }, demo);
+    }
+
+    fn delete(demo: &mut Demo, room_id: &str, index: usize) -> Vec<CoreEvent> {
+        let key = demo.timelines[room_id][index].key.clone();
+        let room_id = room_id.into();
+        respond(Command::DeleteMessage { room_id, key }, demo)
+    }
+
+    fn position(demo: &Demo, room_id: &str, wanted: impl Fn(&Message) -> bool) -> usize {
+        demo.timelines[room_id]
+            .iter()
+            .position(|item| matches!(&item.kind, TimelineKind::Message(m) if wanted(m)))
+            .unwrap()
+    }
+
+    #[test]
+    fn deleted_messages_leave_a_placeholder() {
+        let mut demo = Demo::default();
+        open(&mut demo, "!pi:demo");
+        let own = position(&demo, "!pi:demo", |m| m.is_own);
+        let count = demo.timelines["!pi:demo"].len();
+        delete(&mut demo, "!pi:demo", own);
+        assert_eq!(demo.timelines["!pi:demo"].len(), count);
+        assert!(matches!(
+            &demo.timelines["!pi:demo"][own].kind,
+            TimelineKind::Notice { text } if text == "Nachricht gelöscht"
+        ));
+    }
+
+    #[test]
+    fn unsent_messages_disappear() {
+        let mut demo = Demo::default();
+        open(&mut demo, "!anna:demo");
+        let failed = position(&demo, "!anna:demo", |m| m.send_state == SendState::Failed);
+        let count = demo.timelines["!anna:demo"].len();
+        delete(&mut demo, "!anna:demo", failed);
+        assert_eq!(demo.timelines["!anna:demo"].len(), count - 1);
+    }
+
+    #[test]
+    fn foreign_messages_need_the_right_to_delete() {
+        let mut demo = Demo::default();
+        for (room_id, allowed) in [("!pi:demo", false), (MODERATED_ROOM, true)] {
+            open(&mut demo, room_id);
+            let foreign = position(&demo, room_id, |m| !m.is_own);
+            let refused = matches!(
+                delete(&mut demo, room_id, foreign).as_slice(),
+                [CoreEvent::Error { .. }]
+            );
+            assert_eq!(refused, !allowed, "{room_id}");
+        }
+    }
 }

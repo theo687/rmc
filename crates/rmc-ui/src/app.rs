@@ -48,6 +48,16 @@ pub(crate) struct ReplyTarget {
     pub is_own: bool,
 }
 
+/// Nachricht, die gelöscht werden soll.
+pub(crate) struct DeleteTarget {
+    pub room_id: String,
+    pub key: String,
+    /// Absender, falls es eine fremde Nachricht ist.
+    pub sender_name: Option<String>,
+    /// Sie kam nie beim Server an und wird nur verworfen.
+    pub unsent: bool,
+}
+
 /// Nachricht, die gerade bearbeitet wird.
 pub(crate) struct Editing {
     /// `TimelineItem::key` der Nachricht.
@@ -74,6 +84,8 @@ pub(crate) struct AppView {
     pub joining: Option<String>,
     pub confirm_leave: bool,
     pub confirm_logout: bool,
+    /// Nachricht, deren Löschen noch bestätigt werden muss.
+    pub confirm_delete: Option<DeleteTarget>,
     pub thumbnails: Thumbnails,
     pub avatars: Avatars,
     /// Anzeigename und Bild des eigenen Kontos.
@@ -207,6 +219,7 @@ impl AppView {
             joining: None,
             confirm_leave: false,
             confirm_logout: false,
+            confirm_delete: None,
             thumbnails: Thumbnails::default(),
             avatars: Avatars::default(),
             profile: (None, None),
@@ -261,6 +274,7 @@ impl AppView {
                     self.fresh = None;
                     self.confirm_leave = false;
                     self.confirm_logout = false;
+                    self.confirm_delete = None;
                     self.show_settings = false;
                     self.message_search = None;
                     self.notice = None;
@@ -307,6 +321,14 @@ impl AppView {
                 if let Some(timeline) = self.open.timelines.get_mut(&room_id) {
                     timeline.loading = loading;
                     timeline.reached_start = reached_start;
+                }
+            }
+            CoreEvent::RoomPermissions {
+                room_id,
+                delete_others,
+            } => {
+                if let Some(timeline) = self.open.timelines.get_mut(&room_id) {
+                    timeline.delete_others = delete_others;
                 }
             }
             CoreEvent::Error { message } => {
@@ -457,6 +479,7 @@ impl AppView {
             self.crypto.prompt = None;
             self.confirm_leave = false;
             self.confirm_logout = false;
+            self.confirm_delete = None;
         }
         self.focus_view(window, cx);
     }
@@ -471,7 +494,8 @@ impl AppView {
         let dialog = self.crypto.entering_key
             || self.crypto.prompt.is_some()
             || self.confirm_leave
-            || self.confirm_logout;
+            || self.confirm_logout
+            || self.confirm_delete.is_some();
         if self.crypto.verification.is_some() || self.crypto.recovery_key.is_some() {
             // Verifizierung und Wiederherstellungsschlüssel brauchen eine Antwort.
         } else if dialog {
@@ -595,6 +619,22 @@ impl AppView {
         cx.notify();
     }
 
+    pub fn delete_message(
+        &mut self,
+        room_id: String,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_delete = None;
+        if self.editing.as_ref().is_some_and(|edit| edit.key == key) {
+            self.cancel_edit(window, cx);
+        }
+        self.reply_to.take_if(|reply| reply.key == key);
+        (self.send)(Command::DeleteMessage { room_id, key });
+        self.focus_view(window, cx);
+    }
+
     pub fn login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         let username = self.username.read(cx).value().trim().to_owned();
@@ -705,7 +745,8 @@ impl AppView {
             .recovery_dialog(window, cx)
             .or_else(|| self.prompt_dialog(cx))
             .or_else(|| self.logout_dialog(cx))
-            .or_else(|| self.leave_dialog(cx))?;
+            .or_else(|| self.leave_dialog(cx))
+            .or_else(|| self.delete_dialog(cx))?;
         Some(
             overlay(dialog.id("dialog-card").occlude(), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx))),

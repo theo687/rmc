@@ -10,13 +10,16 @@ use rmc_core::{
 
 use crate::attachments::is_only_file_name;
 use crate::{
-    app::{AppView, ReplyTarget},
+    app::{AppView, DeleteTarget, ReplyTarget},
     format, message_body,
     theme::{
         Colors, EMOJI_WEIGHT, Glyph, HEADER_HEIGHT, RADIUS, RADIUS_JOINT, RADIUS_LARGE, TEXT_BODY,
         TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL, TypeScale as _, colors, tone,
     },
-    widgets::{Shape, edge_fade, glyph, hairline, icon_button, placeholder},
+    widgets::{
+        DIALOG_BUTTON, Look, Shape, dialog_actions, dialog_card, edge_fade, glyph, hairline,
+        icon_button, pill, placeholder,
+    },
 };
 
 /// Zeilen vom Anfang, ab denen ältere Nachrichten geladen werden.
@@ -653,6 +656,16 @@ impl AppView {
                         .rounded_bl(bottom)
                 }
             })
+            // Innen statt als Rahmen, damit die Bubble gleich groß bleibt.
+            .when(message.mentioned, |bubble| {
+                bubble.shadow(vec![BoxShadow {
+                    color: c.signal,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.5),
+                    inset: true,
+                }])
+            })
             .children(sender)
             .children(quote)
             .children(attachment)
@@ -811,10 +824,12 @@ impl AppView {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        // Noch nicht gesendete Nachrichten haben keine Ereignis-ID.
-        if message.send_state != SendState::Sent || self.picking.is_some() {
+        // Während des Sendens lässt sich nichts tun.
+        if message.send_state == SendState::Pending || self.picking.is_some() {
             return None;
         }
+        // Eine gescheiterte Nachricht hat keine Ereignis-ID, nur verwerfen geht.
+        let sent = message.send_state == SendState::Sent;
         let c = colors(cx);
         // Schmale Fenster und Bilder: eine Fläche hält die Symbole lesbar.
         let plate = self.has_image_backdrop();
@@ -834,18 +849,21 @@ impl AppView {
             body: message.body.clone(),
             is_own: message.is_own,
         };
-        let mut tools = vec![
-            tool("react", Glyph::React, "Reagieren", cx).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.picking = Some(react_key.clone());
-                    this.focus_view(window, cx);
-                },
-            )),
-            tool("reply", Glyph::Reply, "Antworten", cx).on_click(
+        let mut tools = Vec::new();
+        if sent {
+            tools.push(
+                tool("react", Glyph::React, "Reagieren", cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.picking = Some(react_key.clone());
+                        this.focus_view(window, cx);
+                    },
+                )),
+            );
+            tools.push(tool("reply", Glyph::Reply, "Antworten", cx).on_click(
                 cx.listener(move |this, _, window, cx| this.start_reply(reply.clone(), window, cx)),
-            ),
-        ];
-        if message.editable {
+            ));
+        }
+        if sent && message.editable {
             let (key, body) = (item.key.clone(), message.body.clone());
             tools.push(
                 tool("edit", Glyph::Edit, "Bearbeiten", cx).on_click(cx.listener(
@@ -857,13 +875,38 @@ impl AppView {
         }
         if let Some(attachment) = message.attachment.as_ref().filter(|a| {
             // Dateien tragen den Knopf in der Bubble.
-            matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video)
+            sent && matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video)
         }) {
             let (key, name) = (item.key.clone(), attachment.filename.clone());
             tools.push(
                 tool("save", Glyph::Download, "Speichern unter…", cx).on_click(
                     cx.listener(move |this, _, _, cx| this.save_attachment(key.clone(), &name, cx)),
                 ),
+            );
+        }
+        let delete_others = self
+            .open
+            .active_timeline()
+            .is_some_and(|timeline| timeline.delete_others);
+        if message.is_own || delete_others {
+            let key = item.key.clone();
+            let sender_name = (!message.is_own).then(|| message.sender_name.clone());
+            let label = if sent { "Löschen" } else { "Verwerfen" };
+            tools.push(
+                tool("delete", Glyph::Trash, label, cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        let Some(room_id) = this.open.active().map(str::to_owned) else {
+                            return;
+                        };
+                        this.confirm_delete = Some(DeleteTarget {
+                            room_id,
+                            key: key.clone(),
+                            sender_name: sender_name.clone(),
+                            unsent: !sent,
+                        });
+                        this.focus_view(window, cx);
+                    },
+                )),
             );
         }
         // Der Innenabstand schließt an die Bubble an, sonst flackert die Leiste.
@@ -889,6 +932,45 @@ impl AppView {
                         .children(tools),
                 ),
         )
+    }
+
+    /// Rückfrage vor dem Löschen: rückgängig machen lässt es sich nicht.
+    pub(crate) fn delete_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let target = self.confirm_delete.as_ref()?;
+        let (title, text, action) = if target.unsent {
+            (
+                "Nachricht verwerfen?",
+                "Sie wurde nicht gesendet und geht verloren.".to_owned(),
+                "Verwerfen",
+            )
+        } else {
+            let which = match &target.sender_name {
+                Some(name) => format!("Die Nachricht von {name}"),
+                None => "Die Nachricht".to_owned(),
+            };
+            (
+                "Nachricht löschen?",
+                format!(
+                    "{which} verschwindet für alle im Raum. Das lässt sich nicht rückgängig machen."
+                ),
+                "Löschen",
+            )
+        };
+        let (room_id, key) = (target.room_id.clone(), target.key.clone());
+        Some(dialog_card(title, text, cx).child(
+            dialog_actions(
+                [
+                    pill("delete-confirm", action, Look::Danger, DIALOG_BUTTON, cx).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.delete_message(room_id.clone(), key.clone(), window, cx);
+                        }),
+                    ),
+                    pill("delete-cancel", "Abbrechen", Look::Quiet, DIALOG_BUTTON, cx).on_click(
+                        cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx)),
+                    ),
+                ],
+            ),
+        ))
     }
 
     fn reaction_picker(

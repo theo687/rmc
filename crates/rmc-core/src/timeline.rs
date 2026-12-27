@@ -1,17 +1,21 @@
 //! Geöffnete Räume: Timeline abonnieren, blättern, senden.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{StreamExt, pin_mut};
-use matrix_sdk::Client;
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::events::room::message::{MessageType, Relation, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::message::{
+    MessageType, Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+};
 use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent};
 use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedTransactionId, RoomId, UserId};
+use matrix_sdk::send_queue::{LocalEchoContent, RoomSendQueueUpdate, SendHandle};
+use matrix_sdk::{Client, Room};
 use matrix_sdk_ui::RoomListService;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
@@ -19,14 +23,17 @@ use matrix_sdk_ui::timeline::{
     TimelineDetails, TimelineItem as SdkItem, TimelineItemContent, TimelineItemKind,
     TimelineReadReceiptTracking, VirtualTimelineItem, default_event_filter,
 };
+use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
 
 use crate::engine::{Events, emit, report};
 use crate::html;
 use crate::markdown;
 use crate::media;
+use crate::mentions::{self, Directory};
 use crate::{
-    CoreEvent, ListDiff, Message, Reaction, ReplyPreview, SendState, TimelineItem, TimelineKind,
+    CoreEvent, ListDiff, MentionNames, Message, Reaction, ReplyPreview, SendState, TimelineItem,
+    TimelineKind,
 };
 
 pub(crate) struct OpenRoom {
@@ -57,7 +64,9 @@ impl OpenRoom {
         );
 
         let mut tasks = JoinSet::new();
-        tasks.spawn(forward(timeline.clone(), room_id.clone(), events));
+        tasks.spawn(forward(timeline.clone(), room_id.clone(), events.clone()));
+        tasks.spawn(watch_permissions(room.clone(), events.clone()));
+        tasks.spawn(watch_deletions(room, events));
         Ok(Self {
             room_id,
             timeline,
@@ -133,10 +142,16 @@ impl OpenRoom {
         });
     }
 
+    /// Wandelt Markdown und Erwähnungen um.
+    async fn content(&self, body: String) -> RoomMessageEventContentWithoutRelation {
+        let members = Directory::load(self.timeline.room(), &body).await;
+        markdown::message_content(body, &members)
+    }
+
     pub(crate) async fn send_text(&self, body: String, reply_to: Option<String>) -> Result<()> {
         match reply_to {
             None => {
-                let content = RoomMessageEventContent::from(markdown::message_content(body));
+                let content = RoomMessageEventContent::from(self.content(body).await);
                 self.timeline.send(content.into()).await?;
             }
             Some(key) => {
@@ -146,7 +161,7 @@ impl OpenRoom {
                     .event_id()
                     .map(ToOwned::to_owned)
                     .ok_or_else(|| anyhow!("Die Nachricht ist noch nicht gesendet"))?;
-                let content = markdown::message_content(body);
+                let content = self.content(body).await;
                 self.timeline.send_reply(content, event_id).await?;
             }
         }
@@ -158,10 +173,20 @@ impl OpenRoom {
         if !is_editable_text(&event) {
             bail!("Nur eigene Textnachrichten lassen sich bearbeiten");
         }
-        let content = markdown::message_content(body);
+        let content = self.content(body).await;
         self.timeline
             .edit(&event.identifier(), EditedContent::RoomMessage(content))
             .await?;
+        Ok(())
+    }
+
+    /// Löscht eine Nachricht für alle; eine nicht gesendete wird verworfen.
+    pub(crate) async fn delete_message(&self, key: &str) -> Result<()> {
+        let event = self.event(key).await?;
+        if !event.is_own() && !can_delete_others(self.timeline.room()).await {
+            bail!("In diesem Raum darfst du nur eigene Nachrichten löschen");
+        }
+        self.timeline.redact(&event.identifier(), None).await?;
         Ok(())
     }
 
@@ -204,8 +229,95 @@ fn is_editable_text(event: &EventTimelineItem) -> bool {
         )
 }
 
+async fn can_delete_others(room: &Room) -> bool {
+    room.power_levels_or_default()
+        .await
+        .user_can_redact_event_of_other(room.own_user_id())
+}
+
+/// Meldet, ob fremde Nachrichten gelöscht werden dürfen, und jede Änderung daran.
+async fn watch_permissions(room: Room, events: Events) {
+    let mut info = room.subscribe_info();
+    let mut last = None;
+    loop {
+        let delete_others = can_delete_others(&room).await;
+        if last.replace(delete_others) != Some(delete_others) {
+            emit(
+                &events,
+                CoreEvent::RoomPermissions {
+                    room_id: room.room_id().to_string(),
+                    delete_others,
+                },
+            );
+        }
+        if info.next().await.is_none() {
+            return;
+        }
+    }
+}
+
+/// Meldet vom Server abgelehnte Löschungen und nimmt sie zurück. Sonst hielte
+/// der gescheiterte Auftrag alle folgenden Nachrichten des Raums auf.
+async fn watch_deletions(room: Room, events: Events) {
+    async fn undo(handle: SendHandle, reason: impl std::fmt::Display, events: &Events) {
+        report(events, "Nachricht nicht gelöscht", reason);
+        if let Err(error) = handle.abort().await {
+            report(events, "Löschen nicht zurückgenommen", error);
+        }
+    }
+
+    let queue = room.send_queue();
+    let (echoes, mut updates) = match queue.subscribe().await {
+        Ok(subscription) => subscription,
+        Err(error) => return report(&events, "Sendewarteschlange", error),
+    };
+    let mut running: HashMap<OwnedTransactionId, SendHandle> = HashMap::new();
+    for echo in echoes {
+        if let LocalEchoContent::Redaction {
+            send_handle,
+            send_error,
+            ..
+        } = echo.content
+        {
+            match send_error {
+                Some(error) => undo(send_handle, error, &events).await,
+                None => {
+                    running.insert(echo.transaction_id, send_handle);
+                }
+            }
+        }
+    }
+    loop {
+        match updates.recv().await {
+            Ok(RoomSendQueueUpdate::NewLocalEvent(echo)) => {
+                if let LocalEchoContent::Redaction { send_handle, .. } = echo.content {
+                    running.insert(echo.transaction_id, send_handle);
+                }
+            }
+            // Netzfehler sind behebbar; dann versucht es die Warteschlange erneut.
+            Ok(RoomSendQueueUpdate::SendError {
+                transaction_id,
+                error,
+                is_recoverable: false,
+            }) => {
+                if let Some(handle) = running.remove(&transaction_id) {
+                    undo(handle, error, &events).await;
+                }
+            }
+            Ok(
+                RoomSendQueueUpdate::SentEvent { transaction_id, .. }
+                | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id },
+            ) => {
+                running.remove(&transaction_id);
+            }
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
 async fn forward(timeline: Arc<Timeline>, room_id: OwnedRoomId, events: Events) {
-    let own_user = timeline.room().own_user_id().to_owned();
+    let room = timeline.room();
     let (items, stream) = timeline.subscribe().await;
     let send = |diffs| {
         emit(
@@ -216,16 +328,18 @@ async fn forward(timeline: Arc<Timeline>, room_id: OwnedRoomId, events: Events) 
             },
         );
     };
-    send(vec![ListDiff::Reset {
-        values: items.iter().map(|item| convert(item, &own_user)).collect(),
-    }]);
+    let mut values = Vec::with_capacity(items.len());
+    for item in &items {
+        values.push(convert(item, room).await);
+    }
+    send(vec![ListDiff::Reset { values }]);
     mark_read(&timeline).await;
 
     pin_mut!(stream);
     while let Some(diffs) = stream.next().await {
         let mut mapped = Vec::with_capacity(diffs.len());
         for diff in diffs {
-            mapped.push(map_diff(diff, |item| std::future::ready(convert(&item, &own_user))).await);
+            mapped.push(map_diff(diff, |item| async move { convert(&item, room).await }).await);
         }
         send(mapped);
         mark_read(&timeline).await;
@@ -287,9 +401,15 @@ where
 }
 
 /// Jedes SDK-Element ergibt genau ein Element, sonst stimmen die Indizes nicht.
-fn convert(item: &SdkItem, own_user: &UserId) -> TimelineItem {
+async fn convert(item: &SdkItem, room: &Room) -> TimelineItem {
     let kind = match item.kind() {
-        TimelineItemKind::Event(event) => convert_event(event, own_user),
+        TimelineItemKind::Event(event) => {
+            let (mentioned, names) = match event.content().as_message() {
+                Some(message) => mentions::describe(event, message, room).await,
+                None => Default::default(),
+            };
+            convert_event(event, room.own_user_id(), mentioned, names)
+        }
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(ts)) => {
             TimelineKind::DayDivider {
                 timestamp_ms: ts.get().into(),
@@ -343,7 +463,12 @@ fn membership_text(name: &str, change: Option<MembershipChange>) -> String {
     }
 }
 
-fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
+fn convert_event(
+    event: &EventTimelineItem,
+    own_user: &UserId,
+    mentioned: bool,
+    mention_names: MentionNames,
+) -> TimelineKind {
     let sender_name = display_name(event.sender(), event.sender_profile());
     let content = match event.content() {
         TimelineItemContent::MsgLike(content) => content,
@@ -399,6 +524,8 @@ fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
             MsgLikeKind::Message(message) => html::formatted_body(message.msgtype()),
             _ => None,
         },
+        mentioned,
+        mention_names,
         timestamp_ms: event.timestamp().get().into(),
         is_own: event.is_own(),
         edited,
