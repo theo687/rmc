@@ -19,8 +19,18 @@ pub(crate) struct MessageSearch {
 }
 
 impl AppView {
-    pub(crate) fn search_messages(&mut self, room_id: Option<String>, cx: &mut Context<Self>) {
+    /// Übernimmt den Suchbegriff aus dem Feld und leert es, damit die
+    /// Raumliste nicht weiter danach gefiltert wird.
+    pub(crate) fn submit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
+        if !query.is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.search_messages(query, None, cx);
+        }
+    }
+
+    fn search_messages(&mut self, query: String, room_id: Option<String>, cx: &mut Context<Self>) {
         if query.is_empty() {
             return;
         }
@@ -92,12 +102,13 @@ impl AppView {
                     .child(format!("Suche nach „{}“", search.query)),
             )
             .children(scope.map(|(label, room_id)| {
+                let query = search.query.clone();
                 Button::new("search-scope")
                     .ghost()
                     .small()
                     .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.search_messages(room_id.clone(), cx);
+                        this.search_messages(query.clone(), room_id.clone(), cx);
                     }))
             }))
             .child(

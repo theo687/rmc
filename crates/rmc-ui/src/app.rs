@@ -118,9 +118,9 @@ impl AppView {
                     this.recover(window, cx);
                 }
             }),
-            cx.subscribe(&search, |this, _, event, cx| match event {
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.search_messages(None, cx),
+                InputEvent::PressEnter { .. } => this.submit_search(window, cx),
                 _ => {}
             }),
             cx.observe_window_activation(window, |this, window, _| {
