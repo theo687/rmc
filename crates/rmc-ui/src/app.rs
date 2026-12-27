@@ -16,6 +16,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{
     attachments::Thumbnails,
     crypto::CryptoState,
+    search::MessageSearch,
     settings::Settings,
     state::{ListOp, OpenRooms},
 };
@@ -65,6 +66,8 @@ pub(crate) struct AppView {
     /// `None` im Demo-Betrieb: dann wird nichts gespeichert.
     pub settings_path: Option<PathBuf>,
     pub show_settings: bool,
+    pub message_search: Option<MessageSearch>,
+    pub window_active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,7 +86,8 @@ impl AppView {
                 .placeholder("Passwort")
                 .masked(true)
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Räume suchen"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Suchen (Enter: Nachrichten)"));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)
@@ -114,10 +118,13 @@ impl AppView {
                     this.recover(window, cx);
                 }
             }),
-            cx.subscribe(&search, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
+            cx.subscribe(&search, |this, _, event, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.search_messages(None, cx),
+                _ => {}
+            }),
+            cx.observe_window_activation(window, |this, window, _| {
+                this.window_active = window.is_window_active();
             }),
         ];
 
@@ -152,6 +159,8 @@ impl AppView {
                 .unwrap_or_default(),
             settings_path,
             show_settings: false,
+            message_search: None,
+            window_active: window.is_window_active(),
             _subscriptions: subscriptions,
         }
     }
@@ -166,6 +175,7 @@ impl AppView {
                     self.space = None;
                     self.invite = None;
                     self.show_settings = false;
+                    self.message_search = None;
                     self.notice = None;
                     self.thumbnails.clear(cx);
                     self.open.clear();
@@ -228,8 +238,12 @@ impl AppView {
             CoreEvent::AttachmentSaved { path, .. } => {
                 self.notice = Some(format!("Gespeichert: {}", path.display()).into());
             }
-            // Noch ohne Darstellung.
-            CoreEvent::Notification(_) | CoreEvent::SearchResults { .. } => {}
+            CoreEvent::Notification(notification) => self.notify_message(&notification, cx),
+            CoreEvent::SearchResults {
+                query,
+                results,
+                incomplete,
+            } => self.show_search_results(&query, results, incomplete),
         }
         cx.notify();
     }
@@ -255,6 +269,7 @@ impl AppView {
     }
 
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.message_search = None;
         if self.open.active() == Some(room_id.as_str()) {
             self.invite = None;
             cx.notify();
@@ -469,7 +484,10 @@ impl Render for AppView {
                 .flex()
                 .children(self.render_space_rail(cx))
                 .child(self.render_sidebar(window, cx))
-                .child(self.render_room(window, cx))
+                .child(match &self.message_search {
+                    Some(search) => self.render_search(search, cx).into_any_element(),
+                    None => self.render_room(window, cx).into_any_element(),
+                })
                 .into_any_element(),
             _ if self.starting => div()
                 .size_full()

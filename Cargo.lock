@@ -7142,6 +7142,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "notify-rust",
  "rmc-core",
  "tokio",
 ]

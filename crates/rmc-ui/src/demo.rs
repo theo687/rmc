@@ -9,8 +9,8 @@ use std::{
 
 use rmc_core::{
     Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Message, Reaction,
-    RecoveryState, ReplyPreview, RoomSummary, Secret, SendState, SessionState, Space, SyncState,
-    TimelineItem, TimelineKind, VerificationState,
+    RecoveryState, ReplyPreview, RoomSummary, SearchHit, Secret, SendState, SessionState, Space,
+    SyncState, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -317,10 +317,40 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         Command::SaveAttachment {
             room_id, key, path, ..
         } => vec![CoreEvent::AttachmentSaved { room_id, key, path }],
+        Command::Search { query, room_id } => {
+            let needle = query.to_lowercase();
+            let results = demo
+                .timelines
+                .iter()
+                .filter(|(id, _)| room_id.as_ref().is_none_or(|room| room == *id))
+                .flat_map(|(id, items)| items.iter().map(move |item| (id, item)))
+                .filter_map(|(id, item)| {
+                    let TimelineKind::Message(message) = &item.kind else {
+                        return None;
+                    };
+                    message
+                        .body
+                        .to_lowercase()
+                        .contains(&needle)
+                        .then(|| SearchHit {
+                            room_id: id.clone(),
+                            event_id: item.key.clone(),
+                            sender_name: message.sender_name.clone(),
+                            body: message.body.clone(),
+                            timestamp_ms: message.timestamp_ms,
+                        })
+                })
+                .take(50)
+                .collect();
+            vec![CoreEvent::SearchResults {
+                query,
+                results,
+                incomplete: false,
+            }]
+        }
         Command::SendFile { .. }
         | Command::CloseRoom { .. }
         | Command::PaginateBack { .. }
-        | Command::Search { .. }
         | Command::Shutdown => Vec::new(),
     }
 }
