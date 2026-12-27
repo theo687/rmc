@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/rmc-core", "crates/rmc-cli", "crates/rmc-ui", "crates/rmc-desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-3.0-only"
+repository = "https://github.com/theo687/rust-matrix-client"
+publish = false
+
+[workspace.dependencies]
+rmc-core = { path = "crates/rmc-core" }
+rmc-ui = { path = "crates/rmc-ui" }
+
+matrix-sdk = "=0.21.0"
+matrix-sdk-ui = "=0.21.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

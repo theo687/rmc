@@ -1,0 +1,12 @@
+[package]
+name = "rmc-cli"
+description = "Headless-Testwerkzeug für rmc-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rmc-core.workspace = true
