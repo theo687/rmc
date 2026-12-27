@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -119,29 +118,3 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
-
-  release:
-    name: Release veröffentlichen
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-
-      - name: Archive erzeugen und Release anlegen
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          (cd artifacts/rust-matrix-client-windows-x86_64 && zip -r "$GITHUB_WORKSPACE/rust-matrix-client-windows-x86_64.zip" .)
-          chmod +x artifacts/rust-matrix-client-linux-x86_64/rmc-*
-          tar -czf rust-matrix-client-linux-x86_64.tar.gz -C artifacts/rust-matrix-client-linux-x86_64 .
-          gh release create "$TAG" --verify-tag --generate-notes --prerelease \
-            rust-matrix-client-windows-x86_64.zip \
-            rust-matrix-client-linux-x86_64.tar.gz
