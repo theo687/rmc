@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use matrix_sdk::Room;
 use matrix_sdk::latest_events::LatestEventValue;
-use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::events::room::message::{MessageType, Relation, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
 use matrix_sdk_ui::RoomListService;
 use matrix_sdk_ui::room_list_service::filters::{
@@ -79,7 +79,7 @@ fn preview(latest: &LatestEventValue) -> Option<String> {
     let msgtype: MessageType = match latest {
         LatestEventValue::Remote(event) => match event.raw().deserialize().ok()? {
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) => {
-                message.as_original()?.content.msgtype.clone()
+                current_msgtype(&message.as_original()?.content)
             }
             _ => return None,
         },
@@ -88,7 +88,7 @@ fn preview(latest: &LatestEventValue) -> Option<String> {
         | LatestEventValue::LocalHasBeenSent { value: local, .. } => {
             match local.content.deserialize().ok()? {
                 matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(content) => {
-                    content.msgtype
+                    current_msgtype(&content)
                 }
                 _ => return None,
             }
@@ -96,4 +96,12 @@ fn preview(latest: &LatestEventValue) -> Option<String> {
         _ => return None,
     };
     Some(message_text(&msgtype))
+}
+
+/// Bei Bearbeitungen der neue Inhalt statt des Fallbacks mit `* `.
+fn current_msgtype(content: &RoomMessageEventContent) -> MessageType {
+    match &content.relates_to {
+        Some(Relation::Replacement(edit)) => edit.new_content.msgtype.clone(),
+        _ => content.msgtype.clone(),
+    }
 }

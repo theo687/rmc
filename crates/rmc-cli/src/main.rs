@@ -28,6 +28,7 @@ Befehle:
   spaces                          Spaces anzeigen
   thumb <nr> | save <nr> <pfad>   Vorschau laden, Anhang speichern
   file <pfad>                     Datei senden
+  search <text> | find <text>     überall bzw. im offenen Raum suchen
   close                           Raum schließen
   verify                          andere eigene Geräte um Verifizierung bitten
   accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
@@ -126,6 +127,14 @@ fn main() {
             "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
                 room_id,
                 path: rest.into(),
+            }),
+            "search" if !rest.is_empty() => Some(Command::Search {
+                query: rest.into(),
+                room_id: None,
+            }),
+            "find" if !rest.is_empty() => view.open.clone().map(|room_id| Command::Search {
+                query: rest.into(),
+                room_id: Some(room_id),
             }),
             "verify" => Some(Command::RequestVerification),
             "accept" => Some(Command::AcceptVerification),
@@ -250,6 +259,23 @@ fn handle(view: &mut View, event: CoreEvent) {
             None => println!("* Keine Vorschau"),
         },
         CoreEvent::AttachmentSaved { path, .. } => println!("* Gespeichert: {}", path.display()),
+        CoreEvent::Notification(n) => println!(
+            "* Benachrichtigung{}: {} in {}: {}",
+            if n.is_mention { " (Erwähnung)" } else { "" },
+            n.sender_name,
+            n.room_name,
+            n.body
+        ),
+        CoreEvent::SearchResults {
+            results,
+            incomplete,
+            ..
+        } => {
+            println!("* Treffer: {} unvollständig={incomplete}", results.len());
+            for hit in results {
+                println!("    {}: {}", hit.sender_name, hit.body);
+            }
+        }
         CoreEvent::Encryption {
             device_verified,
             recovery,
