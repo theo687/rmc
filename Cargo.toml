@@ -17,6 +17,11 @@ rmc-ui = { path = "crates/rmc-ui" }
 matrix-sdk = "=0.21.0"
 matrix-sdk-ui = "=0.21.0"
 
+gpui-kit = "=1.1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tokio = { version = "1", default-features = false }
+dirs = "6"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

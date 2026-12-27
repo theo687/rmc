@@ -10,3 +10,5 @@ publish.workspace = true
 
 [dependencies]
 rmc-ui.workspace = true
+rmc-core.workspace = true
+dirs.workspace = true

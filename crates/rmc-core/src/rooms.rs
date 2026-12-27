@@ -1,0 +1,94 @@
+//! Raumliste: Diffs des `RoomListService` in eigene Typen übersetzen.
+
+use std::pin::pin;
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use matrix_sdk::Room;
+use matrix_sdk::latest_events::LatestEventValue;
+use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
+use matrix_sdk_ui::RoomListService;
+use matrix_sdk_ui::room_list_service::filters::{
+    new_filter_all, new_filter_deduplicate_versions, new_filter_non_left, new_filter_not,
+    new_filter_space,
+};
+
+use crate::engine::{Events, emit, report};
+use crate::timeline::{map_diff, message_text};
+use crate::{CoreEvent, RoomSummary};
+
+/// Obergrenze der gemeldeten Räume. Die Liste virtualisiert die Oberfläche.
+const MAX_ROOMS: usize = 5_000;
+
+pub(crate) async fn watch(service: Arc<RoomListService>, events: Events) {
+    let list = match service.all_rooms().await {
+        Ok(list) => list,
+        Err(error) => return report(&events, "Raumliste", error),
+    };
+    let (stream, controller) = list.entries_with_dynamic_adapters(MAX_ROOMS);
+    controller.set_filter(Box::new(new_filter_all(vec![
+        Box::new(new_filter_non_left()),
+        Box::new(new_filter_not(Box::new(new_filter_space()))),
+        Box::new(new_filter_deduplicate_versions()),
+    ])));
+
+    let mut stream = pin!(stream);
+    while let Some(diffs) = stream.next().await {
+        let mut mapped = Vec::with_capacity(diffs.len());
+        for diff in diffs {
+            mapped.push(map_diff(diff, |item| summarize(item.into_inner())).await);
+        }
+        emit(&events, CoreEvent::RoomList(mapped));
+    }
+}
+
+async fn summarize(room: Room) -> RoomSummary {
+    let name = match room.cached_display_name() {
+        Some(name) => name.to_string(),
+        None => match room.display_name().await {
+            Ok(name) => name.to_string(),
+            Err(_) => room.room_id().to_string(),
+        },
+    };
+    let server_counts = room.unread_notification_counts();
+    RoomSummary {
+        id: room.room_id().to_string(),
+        name,
+        avatar_url: room.avatar_url().map(|url| url.to_string()),
+        unread: room
+            .num_unread_messages()
+            .max(server_counts.notification_count),
+        mentions: room
+            .num_unread_mentions()
+            .max(server_counts.highlight_count),
+        last_message: preview(&room.latest_event()),
+        last_activity_ms: room.latest_event_timestamp().map(|ts| ts.get().into()),
+        is_direct: room.is_direct().await.unwrap_or(false),
+        is_encrypted: room.encryption_state().is_encrypted(),
+        is_invite: room.state() == matrix_sdk::RoomState::Invited,
+    }
+}
+
+fn preview(latest: &LatestEventValue) -> Option<String> {
+    let msgtype: MessageType = match latest {
+        LatestEventValue::Remote(event) => match event.raw().deserialize().ok()? {
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) => {
+                message.as_original()?.content.msgtype.clone()
+            }
+            _ => return None,
+        },
+        LatestEventValue::LocalIsSending(local)
+        | LatestEventValue::LocalCannotBeSent(local)
+        | LatestEventValue::LocalHasBeenSent { value: local, .. } => {
+            match local.content.deserialize().ok()? {
+                matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(content) => {
+                    content.msgtype
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(message_text(&msgtype))
+}
