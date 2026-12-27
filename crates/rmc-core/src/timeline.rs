@@ -1,0 +1,311 @@
+//! Geöffnete Räume: Timeline abonnieren, blättern, senden.
+
+use std::sync::Arc;
+
+use anyhow::{Result, anyhow};
+use futures_util::{StreamExt, pin_mut};
+use matrix_sdk::Client;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+use matrix_sdk::ruma::events::room::message::{
+    MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+};
+use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
+use matrix_sdk_ui::RoomListService;
+use matrix_sdk_ui::eyeball_im::VectorDiff;
+use matrix_sdk_ui::timeline::{
+    EventSendState, EventTimelineItem, MsgLikeKind, RoomExt, Timeline, TimelineDetails,
+    TimelineItem as SdkItem, TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking,
+    VirtualTimelineItem,
+};
+use tokio::task::JoinSet;
+
+use crate::engine::{Events, emit, report};
+use crate::{
+    CoreEvent, ListDiff, Message, Reaction, ReplyPreview, SendState, TimelineItem, TimelineKind,
+};
+
+pub(crate) struct OpenRoom {
+    room_id: OwnedRoomId,
+    timeline: Arc<Timeline>,
+    /// Wird beim Schließen des Raums verworfen und bricht damit alles ab.
+    tasks: std::sync::Mutex<JoinSet<()>>,
+}
+
+impl OpenRoom {
+    pub(crate) async fn open(
+        client: &Client,
+        rooms: &RoomListService,
+        room_id: &str,
+        events: Events,
+    ) -> Result<Self> {
+        let room_id = RoomId::parse(room_id)?;
+        let room = client
+            .get_room(&room_id)
+            .ok_or_else(|| anyhow!("Raum {room_id} ist unbekannt"))?;
+        rooms.set_room_subscriptions(&[&room_id]).await;
+        let timeline = Arc::new(
+            room.timeline_builder()
+                .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
+                .build()
+                .await?,
+        );
+
+        let mut tasks = JoinSet::new();
+        tasks.spawn(forward(timeline.clone(), room_id.clone(), events));
+        Ok(Self {
+            room_id,
+            timeline,
+            tasks: tasks.into(),
+        })
+    }
+
+    pub(crate) fn room_id(&self) -> &RoomId {
+        &self.room_id
+    }
+
+    pub(crate) fn paginate_back(&self, count: u16, events: Events) {
+        let timeline = self.timeline.clone();
+        let room_id = self.room_id.to_string();
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.spawn(async move {
+            let progress = |loading, reached_start| CoreEvent::Pagination {
+                room_id: room_id.clone(),
+                loading,
+                reached_start,
+            };
+            emit(&events, progress(true, false));
+            let reached_start = match timeline.paginate_backwards(count).await {
+                Ok(reached_start) => reached_start,
+                Err(error) => {
+                    report(&events, "Verlauf nicht geladen", error);
+                    false
+                }
+            };
+            emit(&events, progress(false, reached_start));
+        });
+    }
+
+    pub(crate) async fn send_text(&self, body: String, reply_to: Option<String>) -> Result<()> {
+        match reply_to {
+            None => {
+                let content = RoomMessageEventContent::text_plain(body);
+                self.timeline.send(content.into()).await?;
+            }
+            Some(key) => {
+                let event_id = self
+                    .timeline
+                    .items()
+                    .await
+                    .iter()
+                    .find(|item| item.unique_id().0 == key)
+                    .and_then(|item| item.as_event()?.event_id().map(ToOwned::to_owned))
+                    .ok_or_else(|| anyhow!("Die beantwortete Nachricht ist nicht mehr da"))?;
+                let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+                self.timeline.send_reply(content, event_id).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn forward(timeline: Arc<Timeline>, room_id: OwnedRoomId, events: Events) {
+    let own_user = timeline.room().own_user_id().to_owned();
+    let (items, stream) = timeline.subscribe().await;
+    let send = |diffs| {
+        emit(
+            &events,
+            CoreEvent::Timeline {
+                room_id: room_id.to_string(),
+                diffs,
+            },
+        );
+    };
+    send(vec![ListDiff::Reset {
+        values: items.iter().map(|item| convert(item, &own_user)).collect(),
+    }]);
+    mark_read(&timeline).await;
+
+    pin_mut!(stream);
+    while let Some(diffs) = stream.next().await {
+        let mut mapped = Vec::with_capacity(diffs.len());
+        for diff in diffs {
+            mapped.push(map_diff(diff, |item| std::future::ready(convert(&item, &own_user))).await);
+        }
+        send(mapped);
+        mark_read(&timeline).await;
+    }
+}
+
+/// Ein geöffneter Raum gilt als gelesen.
+async fn mark_read(timeline: &Timeline) {
+    // Scheitert z. B. offline; der nächste Durchlauf holt es nach.
+    let _ = timeline.mark_as_read(ReceiptType::Read).await;
+}
+
+/// `VectorDiff` 1:1 in [`ListDiff`] übersetzen.
+pub(crate) async fn map_diff<S: Clone, T, F>(
+    diff: VectorDiff<S>,
+    mut convert: impl FnMut(S) -> F,
+) -> ListDiff<T>
+where
+    F: Future<Output = T>,
+{
+    async fn all<S, T, F: Future<Output = T>>(
+        values: impl IntoIterator<Item = S>,
+        convert: &mut impl FnMut(S) -> F,
+    ) -> Vec<T> {
+        let mut out = Vec::new();
+        for value in values {
+            out.push(convert(value).await);
+        }
+        out
+    }
+
+    match diff {
+        VectorDiff::Append { values } => ListDiff::Append {
+            values: all(values, &mut convert).await,
+        },
+        VectorDiff::Clear => ListDiff::Clear,
+        VectorDiff::PushFront { value } => ListDiff::PushFront {
+            value: convert(value).await,
+        },
+        VectorDiff::PushBack { value } => ListDiff::PushBack {
+            value: convert(value).await,
+        },
+        VectorDiff::PopFront => ListDiff::PopFront,
+        VectorDiff::PopBack => ListDiff::PopBack,
+        VectorDiff::Insert { index, value } => ListDiff::Insert {
+            index,
+            value: convert(value).await,
+        },
+        VectorDiff::Set { index, value } => ListDiff::Set {
+            index,
+            value: convert(value).await,
+        },
+        VectorDiff::Remove { index } => ListDiff::Remove { index },
+        VectorDiff::Truncate { length } => ListDiff::Truncate { length },
+        VectorDiff::Reset { values } => ListDiff::Reset {
+            values: all(values, &mut convert).await,
+        },
+    }
+}
+
+/// Jedes SDK-Element ergibt genau ein Element, sonst stimmen die Indizes nicht.
+fn convert(item: &SdkItem, own_user: &UserId) -> TimelineItem {
+    let kind = match item.kind() {
+        TimelineItemKind::Event(event) => convert_event(event, own_user),
+        TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(ts)) => {
+            TimelineKind::DayDivider {
+                timestamp_ms: ts.get().into(),
+            }
+        }
+        TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => TimelineKind::ReadMarker,
+        TimelineItemKind::Virtual(VirtualTimelineItem::TimelineStart) => {
+            notice("Beginn des Verlaufs")
+        }
+    };
+    TimelineItem {
+        key: item.unique_id().0.clone(),
+        kind,
+    }
+}
+
+fn notice(text: impl Into<String>) -> TimelineKind {
+    TimelineKind::Notice { text: text.into() }
+}
+
+fn convert_event(event: &EventTimelineItem, own_user: &UserId) -> TimelineKind {
+    let sender_name = display_name(event.sender(), event.sender_profile());
+    let TimelineItemContent::MsgLike(content) = event.content() else {
+        return notice(match event.content() {
+            TimelineItemContent::MembershipChange(change) => {
+                format!("Mitgliedschaft von {} geändert", change.user_id())
+            }
+            TimelineItemContent::ProfileChange(_) => {
+                format!("{sender_name} hat das Profil geändert")
+            }
+            _ => format!("{sender_name} hat den Raum geändert"),
+        });
+    };
+    let (body, edited) = match &content.kind {
+        MsgLikeKind::Message(message) => (message_text(message.msgtype()), message.is_edited()),
+        MsgLikeKind::Redacted => return notice("Nachricht gelöscht"),
+        MsgLikeKind::UnableToDecrypt(_) => {
+            return notice(format!(
+                "Nachricht von {sender_name} kann nicht entschlüsselt werden"
+            ));
+        }
+        MsgLikeKind::Sticker(sticker) => (format!("[Sticker] {}", sticker.content().body), false),
+        _ => return notice(format!("Nicht unterstützte Nachricht von {sender_name}")),
+    };
+
+    let reply_to = content
+        .in_reply_to
+        .as_ref()
+        .map(|reply| match &reply.event {
+            TimelineDetails::Ready(original) => ReplyPreview {
+                sender_name: display_name(&original.sender, &original.sender_profile),
+                body: match &original.content {
+                    TimelineItemContent::MsgLike(like) => match &like.kind {
+                        MsgLikeKind::Message(message) => message_text(message.msgtype()),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                },
+            },
+            _ => ReplyPreview {
+                sender_name: String::new(),
+                body: String::new(),
+            },
+        });
+
+    TimelineKind::Message(Message {
+        sender_id: event.sender().to_string(),
+        sender_name,
+        body,
+        timestamp_ms: event.timestamp().get().into(),
+        is_own: event.is_own(),
+        edited,
+        send_state: match event.send_state() {
+            Some(EventSendState::NotSentYet { .. }) => SendState::Pending,
+            Some(EventSendState::SendingFailed { .. }) => SendState::Failed,
+            Some(EventSendState::Sent { .. }) | None => SendState::Sent,
+        },
+        reactions: event
+            .reactions()
+            .iter()
+            .map(|(key, senders)| Reaction {
+                key: key.clone(),
+                count: senders.len().try_into().unwrap_or(u32::MAX),
+                mine: senders.contains_key(own_user),
+            })
+            .collect(),
+        reply_to,
+    })
+}
+
+fn display_name(
+    sender: &UserId,
+    profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
+) -> String {
+    match profile {
+        TimelineDetails::Ready(profile) => match &profile.display_name {
+            Some(name) if profile.display_name_ambiguous => format!("{name} ({sender})"),
+            Some(name) => name.clone(),
+            None => sender.localpart().to_owned(),
+        },
+        _ => sender.localpart().to_owned(),
+    }
+}
+
+pub(crate) fn message_text(msgtype: &MessageType) -> String {
+    let body = msgtype.body();
+    match msgtype {
+        MessageType::Image(_) => format!("[Bild] {body}"),
+        MessageType::File(_) => format!("[Datei] {body}"),
+        MessageType::Audio(_) => format!("[Audio] {body}"),
+        MessageType::Video(_) => format!("[Video] {body}"),
+        MessageType::Location(_) => format!("[Standort] {body}"),
+        _ => body.to_owned(),
+    }
+}
