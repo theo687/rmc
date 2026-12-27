@@ -8,9 +8,7 @@ use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::Client;
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::events::room::message::{
-    MessageType, Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
-};
+use matrix_sdk::ruma::events::room::message::{MessageType, Relation, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent};
 use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
@@ -25,6 +23,7 @@ use tokio::task::JoinSet;
 
 use crate::engine::{Events, emit, report};
 use crate::html;
+use crate::markdown;
 use crate::media;
 use crate::{
     CoreEvent, ListDiff, Message, Reaction, ReplyPreview, SendState, TimelineItem, TimelineKind,
@@ -137,7 +136,7 @@ impl OpenRoom {
     pub(crate) async fn send_text(&self, body: String, reply_to: Option<String>) -> Result<()> {
         match reply_to {
             None => {
-                let content = RoomMessageEventContent::text_plain(body);
+                let content = RoomMessageEventContent::from(markdown::message_content(body));
                 self.timeline.send(content.into()).await?;
             }
             Some(key) => {
@@ -147,7 +146,7 @@ impl OpenRoom {
                     .event_id()
                     .map(ToOwned::to_owned)
                     .ok_or_else(|| anyhow!("Die Nachricht ist noch nicht gesendet"))?;
-                let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+                let content = markdown::message_content(body);
                 self.timeline.send_reply(content, event_id).await?;
             }
         }
@@ -159,7 +158,7 @@ impl OpenRoom {
         if !is_editable_text(&event) {
             bail!("Nur eigene Textnachrichten lassen sich bearbeiten");
         }
-        let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+        let content = markdown::message_content(body);
         self.timeline
             .edit(&event.identifier(), EditedContent::RoomMessage(content))
             .await?;

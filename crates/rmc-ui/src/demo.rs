@@ -253,8 +253,8 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 kind: TimelineKind::Message(Message {
                     sender_id: "@du:demo".into(),
                     sender_name: "Du".into(),
+                    formatted: rmc_core::markdown_html(&body),
                     body,
-                    formatted: None,
                     timestamp_ms: now_ms(),
                     is_own: true,
                     edited: false,
@@ -304,6 +304,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             key: Secret("DEMO 1234 5678 9abc".into()),
         }],
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
+            message.formatted = rmc_core::markdown_html(&body);
             message.body = body;
             message.edited = true;
         }),

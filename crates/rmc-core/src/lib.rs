@@ -10,6 +10,7 @@
 mod crypto;
 mod engine;
 mod html;
+mod markdown;
 mod media;
 mod notify;
 mod rooms;
@@ -24,6 +25,7 @@ use std::thread;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use html::{SPOILER_LINK, display_html, is_safe_link};
+pub use markdown::markdown_html;
 pub use types::*;
 
 /// Sendeseite zum Kern. Wird der letzte Handle verworfen, beendet sich der Kern.
