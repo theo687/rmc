@@ -12,7 +12,10 @@ use gpui_kit::*;
 use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, SyncState};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::state::{ListOp, OpenRooms};
+use crate::{
+    crypto::CryptoState,
+    state::{ListOp, OpenRooms},
+};
 
 /// Nimmt Befehle der Oberfläche entgegen. Darf nicht blockieren.
 pub type CommandSink = Rc<dyn Fn(Command)>;
@@ -33,6 +36,8 @@ pub(crate) struct AppView {
     pub rooms: Vec<RoomSummary>,
     pub open: OpenRooms,
     pub reply_to: Option<ReplyTarget>,
+    pub crypto: CryptoState,
+    pub recovery_input: Entity<InputState>,
 
     pub homeserver: Entity<InputState>,
     pub username: Entity<InputState>,
@@ -60,6 +65,11 @@ impl AppView {
                 .submit_on_enter(true)
                 .placeholder("Nachricht schreiben")
         });
+        let recovery_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Wiederherstellungsschlüssel oder Passphrase")
+                .masked(true)
+        });
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
 
@@ -72,6 +82,11 @@ impl AppView {
             cx.subscribe_in(&password, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.login(window, cx);
+                }
+            }),
+            cx.subscribe_in(&recovery_input, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.recover(window, cx);
                 }
             }),
             cx.subscribe(&search, |_, _, event, cx| {
@@ -90,6 +105,8 @@ impl AppView {
             rooms: Vec::new(),
             open: OpenRooms::default(),
             reply_to: None,
+            crypto: CryptoState::default(),
+            recovery_input,
             homeserver,
             username,
             password,
@@ -108,6 +125,7 @@ impl AppView {
                     self.rooms.clear();
                     self.open.clear();
                     self.reply_to = None;
+                    self.crypto = CryptoState::default();
                     self.scroller
                         .update(cx, |scroller, cx| scroller.reset(0, cx));
                 }
@@ -142,9 +160,15 @@ impl AppView {
                 }
             }
             CoreEvent::Error { message } => self.error = Some(message.into()),
-            // Neue Ereignisse des Kerns brechen den Build der Oberfläche nicht.
-            #[allow(unreachable_patterns)]
-            _ => {}
+            CoreEvent::Encryption {
+                device_verified,
+                recovery,
+            } => {
+                self.crypto.device_verified = device_verified;
+                self.crypto.recovery = Some(recovery);
+            }
+            CoreEvent::Verification(state) => self.crypto.verification = Some(state),
+            CoreEvent::RecoveryKey { key } => self.crypto.recovery_key = Some(key.0),
         }
         cx.notify();
     }
@@ -329,8 +353,11 @@ impl Render for AppView {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .relative()
             .children(self.error_banner(cx))
+            .children(self.crypto_banner(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .children(self.crypto_dialog(cx))
     }
 }
 
