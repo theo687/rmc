@@ -7,6 +7,7 @@
 // Die verschachtelten Futures des SDK sprengen sonst das Standardlimit.
 #![recursion_limit = "256"]
 
+mod crypto;
 mod engine;
 mod rooms;
 mod store;
