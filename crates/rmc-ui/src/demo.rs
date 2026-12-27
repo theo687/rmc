@@ -1,0 +1,171 @@
+//! Testdaten ohne Server, inklusive Lasttest mit 10.000 Nachrichten.
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rmc_core::{
+    Command, CoreEvent, ListDiff, Message, Reaction, ReplyPreview, RoomSummary, SendState,
+    SessionState, SyncState, TimelineItem, TimelineKind,
+};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+use crate::app::CommandSink;
+
+const LOAD_TEST_MESSAGES: usize = 10_000;
+const ROOMS: [(&str, &str); 6] = [
+    ("!load:demo", "Lasttest (10.000 Nachrichten)"),
+    ("!team:demo", "Projektteam"),
+    ("!pi:demo", "Raspberry Pi"),
+    ("!geo:demo", "Geopolitik"),
+    ("!ai:demo", "Agentische Systeme"),
+    ("!anna:demo", "Anna"),
+];
+const BODIES: [&str; 6] = [
+    "Kurzes Update.",
+    "Äpfel, Öl und Übermut: Umlaute und ß werden sauber dargestellt.",
+    "Emoji-Test 🚀🎉👨‍👩‍👧 läuft.",
+    "Eine längere Nachricht, die über mehrere Zeilen umbricht, damit die Liste Zeilen \
+     unterschiedlicher Höhe messen muss. Dabei soll das Scrollen flüssig bleiben und die \
+     Position beim Nachladen stabil sein. Markiere den Text und kopiere ihn.",
+    "Zeile eins\nZeile zwei\nZeile drei",
+    "https://matrix.org",
+];
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
+    let (sender_id, sender_name, is_own) = match (index / 3) % 3 {
+        0 => ("@anna:demo", "Anna", false),
+        1 => ("@ben:demo", "Ben", false),
+        _ => ("@du:demo", "Du", true),
+    };
+    TimelineItem {
+        key: format!("{room}-{index}"),
+        kind: TimelineKind::Message(Message {
+            sender_id: sender_id.into(),
+            sender_name: sender_name.into(),
+            body: format!(
+                "#{} {}",
+                index + 1,
+                BODIES[(index * 7 + index / 5) % BODIES.len()]
+            ),
+            timestamp_ms: now - (count - index) as u64 * 60_000,
+            is_own,
+            edited: index % 37 == 5,
+            send_state: SendState::Sent,
+            reactions: if index % 11 == 4 {
+                vec![Reaction {
+                    key: "👍".into(),
+                    count: 2,
+                    mine: index.is_multiple_of(2),
+                }]
+            } else {
+                Vec::new()
+            },
+            reply_to: (index % 23 == 7).then(|| ReplyPreview {
+                sender_name: "Anna".into(),
+                body: "Kurzes Update.".into(),
+            }),
+        }),
+    }
+}
+
+fn rooms() -> Vec<RoomSummary> {
+    let now = now_ms();
+    ROOMS
+        .iter()
+        .enumerate()
+        .map(|(index, (id, name))| RoomSummary {
+            id: (*id).into(),
+            name: (*name).into(),
+            avatar_url: None,
+            unread: if index == 1 { 4 } else { u64::from(index == 3) },
+            mentions: u64::from(index == 1),
+            last_message: Some(BODIES[index].into()),
+            last_activity_ms: Some(now - index as u64 * 60_000),
+            is_direct: *name == "Anna",
+            is_encrypted: index.is_multiple_of(2),
+            is_invite: false,
+        })
+        .collect()
+}
+
+fn respond(command: Command, sent: &Cell<usize>) -> Vec<CoreEvent> {
+    let login = || {
+        vec![
+            CoreEvent::Session(SessionState::LoggedIn {
+                user_id: "@du:demo".into(),
+            }),
+            CoreEvent::Sync(SyncState::Running),
+            CoreEvent::RoomList(vec![ListDiff::Reset { values: rooms() }]),
+        ]
+    };
+    match command {
+        Command::RestoreSession | Command::Login { .. } => login(),
+        Command::Logout => vec![CoreEvent::Session(SessionState::LoggedOut)],
+        Command::OpenRoom { room_id } => {
+            let count = if room_id == ROOMS[0].0 {
+                LOAD_TEST_MESSAGES
+            } else {
+                40
+            };
+            let now = now_ms();
+            let values = (0..count)
+                .map(|i| message(&room_id, i, count, now))
+                .collect();
+            vec![
+                CoreEvent::Timeline {
+                    diffs: vec![ListDiff::Reset { values }],
+                    room_id: room_id.clone(),
+                },
+                CoreEvent::Pagination {
+                    room_id,
+                    loading: false,
+                    reached_start: true,
+                },
+            ]
+        }
+        Command::SendText { room_id, body, .. } => {
+            sent.set(sent.get() + 1);
+            let value = TimelineItem {
+                key: format!("{room_id}-sent-{}", sent.get()),
+                kind: TimelineKind::Message(Message {
+                    sender_id: "@du:demo".into(),
+                    sender_name: "Du".into(),
+                    body,
+                    timestamp_ms: now_ms(),
+                    is_own: true,
+                    edited: false,
+                    send_state: SendState::Sent,
+                    reactions: Vec::new(),
+                    reply_to: None,
+                }),
+            };
+            vec![CoreEvent::Timeline {
+                room_id,
+                diffs: vec![ListDiff::PushBack { value }],
+            }]
+        }
+        Command::CloseRoom { .. } | Command::PaginateBack { .. } | Command::Shutdown => Vec::new(),
+    }
+}
+
+/// Ersatz für den Kern: beantwortet jeden Befehl sofort mit Testdaten.
+pub fn start() -> (CommandSink, UnboundedReceiver<CoreEvent>) {
+    let (events, receiver) = unbounded_channel();
+    let sent = Cell::new(0);
+    let sink: CommandSink = Rc::new(move |command| {
+        for event in respond(command, &sent) {
+            // Schlägt nur beim Beenden fehl.
+            let _ = events.send(event);
+        }
+    });
+    (sink, receiver)
+}

@@ -10,3 +10,4 @@ publish.workspace = true
 
 [dependencies]
 rmc-ui.workspace = true
+gpui-kit.workspace = true
