@@ -11,22 +11,22 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, TextareaState},
     message_scroller::MessageScrollerState,
 };
-use gpui_kit::*;
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     attachments::Thumbnails,
     avatars::Avatars,
-    background::Backdrop,
+    background::{Backdrop, Background},
     crypto::CryptoState,
     rooms::RoomFilter,
     search::MessageSearch,
     settings::Settings,
     state::{ListOp, OpenRooms},
-    theme::{self, FONT, Glyph, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
+    theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
     timeline::ENTRY_DURATION,
-    widgets::{glyph, icon_button, overlay},
+    widgets::{glyph, icon_button, overlay, panel, panel_corners},
 };
 
 /// Programmsymbol fürs Fenster; unter Windows steckt es in der .exe.
@@ -752,7 +752,17 @@ impl Render for AppView {
                 .flex()
                 .child(self.render_space_rail(cx))
                 .child(sidebar)
-                .child(div().flex_1().min_w_0().h_full().child(main))
+                .child(
+                    div().flex_1().min_w_0().h_full().p(PANEL_GAP).child(
+                        div()
+                            .size_full()
+                            .relative()
+                            .child(panel(cx).child(main))
+                            .when(self.background() != Background::Plain, |main| {
+                                main.child(panel_corners(cx))
+                            }),
+                    ),
+                )
                 .into_any_element()
         } else {
             self.render_login(window, cx).into_any_element()

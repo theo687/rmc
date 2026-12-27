@@ -31,9 +31,11 @@ pub(crate) trait TypeScale: Styled + Sized {
 impl<T: Styled> TypeScale for T {}
 
 pub(crate) const HEADER_HEIGHT: Pixels = px(64.);
+/// Abstand der Bereiche zum Fenster und zueinander.
+pub(crate) const PANEL_GAP: Pixels = px(8.);
 /// Zeilen, Symbolknöpfe und Formularfelder.
 pub(crate) const RADIUS: Pixels = px(12.);
-/// Bubbles und Dialoge.
+/// Bereiche, Bubbles und Dialoge.
 pub(crate) const RADIUS_LARGE: Pixels = px(18.);
 /// An der Klebekante einer Gruppe.
 pub(crate) const RADIUS_JOINT: Pixels = px(5.);

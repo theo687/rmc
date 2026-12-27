@@ -312,7 +312,7 @@ impl AppView {
         let layer = div()
             .absolute()
             .inset_0()
-            .rounded_tl(RADIUS_LARGE)
+            .rounded_b(RADIUS_LARGE)
             .bg(self.backdrop_color(cx));
         match self.background() {
             Background::Plain => None,
@@ -331,9 +331,9 @@ impl AppView {
                             img(image)
                                 .size_full()
                                 .object_fit(ObjectFit::Cover)
-                                .rounded_tl(RADIUS_LARGE),
+                                .rounded_b(RADIUS_LARGE),
                         )
-                        .child(div().absolute().inset_0().rounded_tl(RADIUS_LARGE).bg(veil)),
+                        .child(div().absolute().inset_0().rounded_b(RADIUS_LARGE).bg(veil)),
                 )
             }
         }

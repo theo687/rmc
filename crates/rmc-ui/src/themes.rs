@@ -24,7 +24,7 @@ pub(crate) struct Palette {
     pub muted: u32,
     /// Zeit in eigener Bubble.
     pub meta_out: u32,
-    /// Linien in den Einstellungen, Menürahmen.
+    /// Rahmen der Bereiche, Linie unter der Kopfzeile.
     pub line: u32,
     /// Rahmen von Feldern und Zweitknöpfen.
     pub edge: u32,
@@ -65,7 +65,7 @@ const LIGHT: Palette = Palette {
     text: 0x17191D,
     muted: 0x59606B,
     meta_out: 0x3A6151,
-    line: 0xDEE1E6,
+    line: 0xD3D7DF,
     edge: 0x7F8692,
     hover: 0xE9EBF0,
     active: 0xE0E3E9,
@@ -89,7 +89,7 @@ const DARK: Palette = Palette {
     text: 0xECEEF1,
     muted: 0xA1A7B1,
     meta_out: 0xB8D8CA,
-    line: 0x2A2D32,
+    line: 0x30343A,
     edge: 0x737983,
     hover: 0x1D2023,
     active: 0x282B30,
@@ -119,7 +119,7 @@ pub(crate) const THEMES: &[ThemeDef] = &[
             out: 0xCFE3F8,
             quote_out: 0xB8D5F1,
             meta_out: 0x34557A,
-            line: 0xD8E0E9,
+            line: 0xCCD6E1,
             hover: 0xE4EBF3,
             active: 0xD8E2ED,
             field: 0xE9EFF5,
@@ -134,7 +134,7 @@ pub(crate) const THEMES: &[ThemeDef] = &[
             out: 0x173F66,
             quote_out: 0x225280,
             meta_out: 0xB6D0EA,
-            line: 0x243040,
+            line: 0x2C394B,
             hover: 0x17212C,
             active: 0x223040,
             field: 0x273341,
@@ -151,7 +151,7 @@ pub(crate) const THEMES: &[ThemeDef] = &[
             out: 0xE4D9F6,
             quote_out: 0xD5C6EF,
             meta_out: 0x584878,
-            line: 0xE0DAE8,
+            line: 0xD5CEE0,
             hover: 0xECE7F3,
             active: 0xE2DBEC,
             field: 0xF0ECF5,
@@ -166,7 +166,7 @@ pub(crate) const THEMES: &[ThemeDef] = &[
             out: 0x3F2E63,
             quote_out: 0x513D7C,
             meta_out: 0xCDBEE8,
-            line: 0x302A3A,
+            line: 0x383144,
             hover: 0x201B29,
             active: 0x2D2638,
             field: 0x332C3F,
@@ -184,7 +184,7 @@ pub(crate) const THEMES: &[ThemeDef] = &[
             out: 0xF8E2C2,
             quote_out: 0xF0D2A6,
             meta_out: 0x6B4E22,
-            line: 0xE3DBCC,
+            line: 0xD8CFBE,
             hover: 0xEEE8DC,
             active: 0xE6DECF,
             field: 0xF2ECE1,
@@ -199,7 +199,7 @@ pub(crate) const THEMES: &[ThemeDef] = &[
             out: 0x553810,
             quote_out: 0x6B4A1B,
             meta_out: 0xE6CDA3,
-            line: 0x353025,
+            line: 0x3E382C,
             hover: 0x221E16,
             active: 0x302A1F,
             field: 0x373126,
@@ -348,6 +348,8 @@ mod tests {
                     );
                 }
                 assert!(contrast(p.edge, p.chat) >= 3., "{name}: edge");
+                // Der Rahmen der Bereiche soll zu sehen sein, ohne aufzufallen.
+                assert!(contrast(p.line, p.chat) >= 1.25, "{name}: line");
             }
         }
     }

@@ -16,7 +16,7 @@ use crate::{
         TypeScale as _, colors,
     },
     themes::{self, THEMES, ThemeDef},
-    widgets::{Look, Shape, edge_fade, glyph, icon_button, pill},
+    widgets::{Look, Shape, edge_fade, glyph, hairline, icon_button, pill},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -575,6 +575,7 @@ impl AppView {
                     .min_h_0()
                     .relative()
                     .child(
+            .child(hairline(cx))
                         div().size_full().overflow_y_scrollbar().child(
                             div().w_full().flex().justify_center().child(
                                 div()

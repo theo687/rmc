@@ -9,7 +9,7 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use crate::{
     format,
     theme::{
-        Glyph, RADIUS, RADIUS_LARGE, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE,
+        Glyph, PANEL_GAP, RADIUS, RADIUS_LARGE, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE,
         TypeScale as _, colors, tone,
     },
 };
@@ -245,6 +245,38 @@ pub(crate) fn placeholder(
                 .text_color(colors(cx).muted)
                 .child(text.into()),
         )
+}
+
+/// Feine Linie unter einer Kopfzeile. Sie endet vor dem Rand, damit an der
+/// Rundung des Bereichs keine harte Ecke entsteht.
+pub(crate) fn hairline(cx: &App) -> Div {
+    div().flex_none().h(px(1.)).mx_5().bg(colors(cx).line)
+}
+
+/// Fläche eines Bereichs mit feinem Rahmen.
+pub(crate) fn panel(cx: &App) -> Div {
+    let c = colors(cx);
+    div()
+        .size_full()
+        .overflow_hidden()
+        .rounded(RADIUS_LARGE)
+        .border_1()
+        .border_color(c.line)
+        .bg(c.chat)
+}
+
+/// GPUI schneidet nur rechteckig ab. Dieser Ring in der Grundfarbe verdeckt,
+/// was an den Ecken eines Bereichs über die Rundung hinausragt.
+pub(crate) fn panel_corners(cx: &App) -> Div {
+    div()
+        .absolute()
+        .top(-PANEL_GAP)
+        .bottom(-PANEL_GAP)
+        .left(-PANEL_GAP)
+        .right(-PANEL_GAP)
+        .rounded(RADIUS_LARGE + PANEL_GAP)
+        .border(PANEL_GAP)
+        .border_color(colors(cx).chat)
 }
 
 /// Weicher Verlauf an der Kante eines Scrollbereichs.

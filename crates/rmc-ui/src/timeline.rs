@@ -16,7 +16,7 @@ use crate::{
         Colors, EMOJI_WEIGHT, Glyph, HEADER_HEIGHT, RADIUS, RADIUS_JOINT, RADIUS_LARGE, TEXT_BODY,
         TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL, TypeScale as _, colors, tone,
     },
-    widgets::{Shape, edge_fade, glyph, icon_button, placeholder},
+    widgets::{Shape, edge_fade, glyph, hairline, icon_button, placeholder},
 };
 
 /// Zeilen vom Anfang, ab denen ältere Nachrichten geladen werden.
@@ -80,17 +80,23 @@ impl AppView {
         let timeline = self.render_timeline(room.is_direct, cx);
         let composer = self.render_composer(window, cx);
 
-        div().size_full().flex().flex_col().child(header).child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .flex()
-                .flex_col()
-                .children(self.backdrop_layer(cx))
-                .child(timeline)
-                .child(composer),
-        )
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(hairline(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .children(self.backdrop_layer(cx))
+                    .child(timeline)
+                    .child(composer),
+            )
     }
 
     fn room_header(&self, room: &RoomSummary, cx: &mut Context<Self>) -> Div {
@@ -278,12 +284,7 @@ impl AppView {
             // Auf einem Bild wäre ein Verlauf in eine Farbe ein grauer Streifen.
             .when(!self.has_image_backdrop(), |timeline| {
                 timeline
-                    .child(
-                        edge_fade(backdrop, px(28.), true)
-                            .right(px(12.))
-                            // Folgt der Ecke des Hintergrunds.
-                            .rounded_tl(RADIUS_LARGE),
-                    )
+                    .child(edge_fade(backdrop, px(16.), true).right(px(12.)))
                     .child(edge_fade(backdrop, px(14.), false).right(px(12.)))
             })
             .children(state)

@@ -8,10 +8,10 @@ use crate::{
     app::AppView,
     format,
     theme::{
-        Colors, Glyph, RADIUS, RADIUS_LARGE, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE,
-        TypeScale as _, colors,
+        Colors, Glyph, PANEL_GAP, RADIUS, RADIUS_LARGE, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL,
+        TEXT_TITLE, TypeScale as _, colors,
     },
-    widgets::{Shape, choice, corner_dot, edge_fade, glyph, icon_button, unread_badge},
+    widgets::{Shape, choice, corner_dot, edge_fade, glyph, icon_button, panel, unread_badge},
 };
 
 /// Alle Zeilen sind gleich hoch, das verlangt `uniform_list`.
@@ -20,7 +20,7 @@ const ROW_HEIGHT: Pixels = px(64.);
 const WIDE_WINDOW: Pixels = px(900.);
 pub(crate) const RAIL_WIDTH: Pixels = px(64.);
 const LIST_WIDTH: Pixels = px(340.);
-const SLIM_WIDTH: Pixels = px(76.);
+const SLIM_WIDTH: Pixels = px(80.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RoomFilter {
@@ -52,43 +52,34 @@ impl RoomFilter {
 
 impl AppView {
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let side = div().flex_none().h_full().py(PANEL_GAP);
         let roomy = window.viewport_size().width >= WIDE_WINDOW;
         if roomy {
-            return self
-                .sidebar_content(true, false, window, cx)
-                .flex_none()
-                .w(LIST_WIDTH);
+            let content = self.sidebar_content(true, false, window, cx);
+            return side.w(LIST_WIDTH).child(panel(cx).child(content));
         }
-        let slim = self
-            .sidebar_content(false, false, window, cx)
-            .flex_none()
-            .w(SLIM_WIDTH);
+        let content = self.sidebar_content(false, false, window, cx);
+        let side = side.w(SLIM_WIDTH).child(panel(cx).child(content));
         if !self.side_open {
-            return slim;
+            return side;
         }
         // Ausgeklappt liegt die Liste über der Unterhaltung, die ihren Platz behält.
-        let c = colors(cx);
-        let panel = self
-            .sidebar_content(true, true, window, cx)
+        let content = self.sidebar_content(true, true, window, cx);
+        let overlay = div()
             .absolute()
-            .top_0()
-            .bottom_0()
+            .top(PANEL_GAP)
+            .bottom(PANEL_GAP)
             .left_0()
             .w(LIST_WIDTH)
-            .bg(c.chat)
-            .rounded_r(RADIUS_LARGE)
-            .shadow(c.pop())
+            .rounded(RADIUS_LARGE)
+            .shadow(colors(cx).pop())
+            .child(panel(cx).child(content))
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.side_open = false;
                 cx.notify();
             }));
-        div()
-            .flex_none()
-            .w(SLIM_WIDTH)
-            .h_full()
-            .relative()
-            .child(deferred(panel))
+        side.relative().child(deferred(overlay))
     }
 
     fn sidebar_content(

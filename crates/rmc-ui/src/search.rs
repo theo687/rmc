@@ -11,7 +11,7 @@ use crate::{
     theme::{
         Colors, Glyph, HEADER_HEIGHT, RADIUS, TEXT_CAPTION, TEXT_SMALL, TypeScale as _, colors,
     },
-    widgets::{Shape, avatar, choice, edge_fade, icon_button},
+    widgets::{Shape, avatar, choice, edge_fade, hairline, icon_button},
 };
 
 pub(crate) struct MessageSearch {
@@ -225,6 +225,7 @@ impl AppView {
                         .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
                     ),
             )
+            .child(hairline(cx))
             .child(
                 div()
                     .flex_1()
