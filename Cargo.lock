@@ -7117,6 +7117,7 @@ dependencies = [
  "imagesize 0.14.0",
  "keyring-core",
  "matrix-sdk",
+ "matrix-sdk-base",
  "matrix-sdk-ui",
  "mime_guess",
  "serde",
@@ -7141,6 +7142,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "notify-rust",
  "rmc-core",
  "tokio",
 ]

@@ -9,7 +9,7 @@ use matrix_sdk::Client;
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::message::{
-    MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+    MessageType, Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent};
 use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
@@ -428,6 +428,15 @@ fn display_name(
             None => sender.localpart().to_owned(),
         },
         _ => sender.localpart().to_owned(),
+    }
+}
+
+/// Der anzuzeigende Text einer Nachricht; `None` für Bearbeitungen, deren
+/// Fallback mit `* ` beginnt.
+pub(crate) fn shown_message(content: &RoomMessageEventContent) -> Option<String> {
+    match content.relates_to {
+        Some(Relation::Replacement(_)) => None,
+        _ => Some(message_text(&content.msgtype)),
     }
 }
 

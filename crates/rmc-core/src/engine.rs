@@ -19,6 +19,7 @@ use crate::timeline::OpenRoom;
 use crate::{
     Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
 };
+use crate::{notify, search};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -291,6 +292,7 @@ async fn activate(
     );
     tasks.spawn(supervise_sync(client.clone(), sync.clone(), events.clone()));
     media::limit_cache(&client, events).await;
+    notify::register(&client, events.clone()).await;
     tasks.spawn(rooms::watch(sync.room_list_service(), events.clone()));
     tasks.spawn(spaces::watch(client.clone(), events.clone()));
     let verification = Flow::default();
@@ -427,6 +429,12 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
         }
         Command::SendFile { room_id, path } => {
             open_room(session, &room_id)?.send_file(path, events.clone());
+        }
+        Command::Search { query, room_id } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(search::run(client, query, room_id, events.clone()));
         }
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;

@@ -13,3 +13,4 @@ rmc-core.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+notify-rust = "4"

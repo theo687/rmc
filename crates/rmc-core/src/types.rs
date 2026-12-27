@@ -77,6 +77,12 @@ pub enum Command {
         room_id: String,
         path: PathBuf,
     },
+    /// Nachrichten suchen, optional nur in einem Raum. Antwort ist
+    /// `CoreEvent::SearchResults`.
+    Search {
+        query: String,
+        room_id: Option<String>,
+    },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
     /// Eine eingehende Anfrage annehmen.
@@ -158,6 +164,10 @@ impl fmt::Debug for Command {
                 .debug_struct("SendFile")
                 .field("room_id", room_id)
                 .finish_non_exhaustive(),
+            Self::Search { room_id, .. } => f
+                .debug_struct("Search")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
@@ -201,6 +211,16 @@ pub enum CoreEvent {
         room_id: String,
         key: String,
         path: PathBuf,
+    },
+    /// Neue Nachricht, die laut Push-Regeln benachrichtigen soll.
+    Notification(Notification),
+    SearchResults {
+        query: String,
+        /// Neueste zuerst.
+        results: Vec<SearchHit>,
+        /// `true`, wenn es weitere Treffer geben kann, etwa in verschlüsselten
+        /// Räumen, deren Verlauf nur teilweise vorliegt.
+        incomplete: bool,
     },
     /// Stand der Verschlüsselung dieses Geräts.
     Encryption {
@@ -395,6 +415,25 @@ pub enum AttachmentKind {
     File,
     Audio,
     Video,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub room_id: String,
+    pub room_name: String,
+    pub sender_name: String,
+    pub body: String,
+    pub is_mention: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub room_id: String,
+    pub event_id: String,
+    pub sender_name: String,
+    pub body: String,
+    /// Millisekunden seit Unix-Epoche.
+    pub timestamp_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

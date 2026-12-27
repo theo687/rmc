@@ -10,7 +10,9 @@
 mod crypto;
 mod engine;
 mod media;
+mod notify;
 mod rooms;
+mod search;
 mod spaces;
 mod store;
 mod timeline;
