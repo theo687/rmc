@@ -1,0 +1,501 @@
+//! Schnittstelle zwischen Kern und Oberfläche. Bewusst ohne SDK-Typen.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Startkonfiguration des Kerns.
+#[derive(Clone, Debug)]
+pub struct CoreConfig {
+    /// Verzeichnis für Sitzung und SQLite-Store.
+    pub data_dir: PathBuf,
+}
+
+/// Auftrag der Oberfläche an den Kern.
+#[derive(Clone)]
+pub enum Command {
+    Login {
+        /// Servername oder URL, z. B. `https://matrix.example.org`.
+        homeserver: String,
+        username: String,
+        password: String,
+    },
+    /// Gespeicherte Sitzung laden. Ohne Sitzung folgt `SessionState::LoggedOut`.
+    RestoreSession,
+    Logout,
+    OpenRoom {
+        room_id: String,
+    },
+    CloseRoom {
+        room_id: String,
+    },
+    /// Ältere Nachrichten eines geöffneten Raums nachladen.
+    PaginateBack {
+        room_id: String,
+        count: u16,
+    },
+    SendText {
+        room_id: String,
+        body: String,
+        /// `TimelineItem::key` der beantworteten Nachricht.
+        reply_to: Option<String>,
+    },
+    /// Eigene Textnachricht ändern. `key` ist `TimelineItem::key`.
+    EditText {
+        room_id: String,
+        key: String,
+        body: String,
+    },
+    /// Eigene Reaktion setzen oder, falls vorhanden, zurücknehmen.
+    ToggleReaction {
+        room_id: String,
+        key: String,
+        /// Meist ein Emoji.
+        reaction: String,
+    },
+    /// Einladung annehmen.
+    AcceptInvite {
+        room_id: String,
+    },
+    /// Raum verlassen oder Einladung ablehnen.
+    LeaveRoom {
+        room_id: String,
+    },
+    /// Vorschaubild einer Nachricht laden; Antwort ist `CoreEvent::Thumbnail`.
+    FetchThumbnail {
+        room_id: String,
+        key: String,
+    },
+    /// Anhang im Original herunterladen und unter `path` speichern.
+    SaveAttachment {
+        room_id: String,
+        key: String,
+        path: PathBuf,
+    },
+    /// Datei oder Bild senden.
+    SendFile {
+        room_id: String,
+        path: PathBuf,
+    },
+    /// Nachrichten suchen, optional nur in einem Raum. Antwort ist
+    /// `CoreEvent::SearchResults`.
+    Search {
+        query: String,
+        room_id: Option<String>,
+    },
+    /// Die eigenen anderen Geräte um Verifizierung bitten.
+    RequestVerification,
+    /// Eine eingehende Anfrage annehmen.
+    AcceptVerification,
+    /// Die Emojis stimmen überein.
+    ConfirmVerification,
+    /// Verifizierung abbrechen (auch bei abweichenden Emojis).
+    CancelVerification,
+    /// Schlüssel-Backup mit Wiederherstellungsschlüssel oder Passphrase laden.
+    Recover {
+        secret: String,
+    },
+    /// Cross-Signing-Geheimnisse und Schlüssel-Backup einrichten.
+    EnableRecovery,
+    Shutdown,
+}
+
+// Von Hand, damit das Passwort nie in Logs landet.
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Login {
+                homeserver,
+                username,
+                ..
+            } => f
+                .debug_struct("Login")
+                .field("homeserver", homeserver)
+                .field("username", username)
+                .finish_non_exhaustive(),
+            Self::RestoreSession => f.write_str("RestoreSession"),
+            Self::Logout => f.write_str("Logout"),
+            Self::OpenRoom { room_id } => f
+                .debug_struct("OpenRoom")
+                .field("room_id", room_id)
+                .finish(),
+            Self::CloseRoom { room_id } => f
+                .debug_struct("CloseRoom")
+                .field("room_id", room_id)
+                .finish(),
+            Self::PaginateBack { room_id, count } => f
+                .debug_struct("PaginateBack")
+                .field("room_id", room_id)
+                .field("count", count)
+                .finish(),
+            Self::SendText { room_id, .. } => f
+                .debug_struct("SendText")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
+            Self::EditText { room_id, key, .. } => f
+                .debug_struct("EditText")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish_non_exhaustive(),
+            Self::ToggleReaction { room_id, key, .. } => f
+                .debug_struct("ToggleReaction")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish_non_exhaustive(),
+            Self::AcceptInvite { room_id } => f
+                .debug_struct("AcceptInvite")
+                .field("room_id", room_id)
+                .finish(),
+            Self::LeaveRoom { room_id } => f
+                .debug_struct("LeaveRoom")
+                .field("room_id", room_id)
+                .finish(),
+            Self::FetchThumbnail { room_id, key } => f
+                .debug_struct("FetchThumbnail")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish(),
+            Self::SaveAttachment { room_id, key, .. } => f
+                .debug_struct("SaveAttachment")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish_non_exhaustive(),
+            Self::SendFile { room_id, .. } => f
+                .debug_struct("SendFile")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
+            Self::Search { room_id, .. } => f
+                .debug_struct("Search")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
+            Self::RequestVerification => f.write_str("RequestVerification"),
+            Self::AcceptVerification => f.write_str("AcceptVerification"),
+            Self::ConfirmVerification => f.write_str("ConfirmVerification"),
+            Self::CancelVerification => f.write_str("CancelVerification"),
+            Self::Recover { .. } => f.write_str("Recover"),
+            Self::EnableRecovery => f.write_str("EnableRecovery"),
+            Self::Shutdown => f.write_str("Shutdown"),
+        }
+    }
+}
+
+/// Änderung des Kerns an die Oberfläche.
+#[derive(Clone, Debug)]
+pub enum CoreEvent {
+    Session(SessionState),
+    Sync(SyncState),
+    /// Änderungen der Raumliste, in Reihenfolge anzuwenden.
+    RoomList(Vec<ListDiff<RoomSummary>>),
+    /// Änderungen der Timeline eines geöffneten Raums.
+    Timeline {
+        room_id: String,
+        diffs: Vec<ListDiff<TimelineItem>>,
+    },
+    Pagination {
+        room_id: String,
+        loading: bool,
+        reached_start: bool,
+    },
+    Error {
+        message: String,
+    },
+    /// Vollständiger Stand der Spaces, ersetzt den vorherigen.
+    Spaces(Vec<Space>),
+    /// `data` sind die Bytes einer Bilddatei; `None`, wenn es keine Vorschau gibt.
+    Thumbnail {
+        room_id: String,
+        key: String,
+        data: Option<Arc<Vec<u8>>>,
+    },
+    AttachmentSaved {
+        room_id: String,
+        key: String,
+        path: PathBuf,
+    },
+    /// Neue Nachricht, die laut Push-Regeln benachrichtigen soll.
+    Notification(Notification),
+    SearchResults {
+        query: String,
+        /// Neueste zuerst.
+        results: Vec<SearchHit>,
+        /// `true`, wenn es weitere Treffer geben kann, etwa in verschlüsselten
+        /// Räumen, deren Verlauf nur teilweise vorliegt.
+        incomplete: bool,
+    },
+    /// Stand der Verschlüsselung dieses Geräts.
+    Encryption {
+        device_verified: bool,
+        recovery: RecoveryState,
+    },
+    Verification(VerificationState),
+    /// Einmalig nach `EnableRecovery`. Muss dem Nutzer angezeigt werden.
+    RecoveryKey {
+        key: Secret,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryState {
+    Unknown,
+    /// Noch kein Backup eingerichtet.
+    Disabled,
+    Enabled,
+    /// Backup vorhanden, aber dieses Gerät braucht noch den Schlüssel.
+    Incomplete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerificationState {
+    Requested {
+        user_id: String,
+        /// Leer, solange noch kein Gerät geantwortet hat.
+        device_id: String,
+        /// `true`: ein anderes Gerät fragt an, `AcceptVerification` erwartet.
+        incoming: bool,
+    },
+    /// Vergleichen, dann `ConfirmVerification` oder `CancelVerification`.
+    Emojis(Vec<Emoji>),
+    Done,
+    Cancelled {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Emoji {
+    pub symbol: String,
+    /// Englische Bezeichnung laut Matrix-Spezifikation.
+    pub description: String,
+}
+
+/// Geheimnis zur Anzeige; erscheint nicht in Debug-Ausgaben.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    LoggedOut,
+    LoggingIn,
+    LoggedIn { user_id: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncState {
+    Idle,
+    Running,
+    Offline,
+    Error,
+}
+
+/// Listenänderung, 1:1 wie `eyeball_im::VectorDiff`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListDiff<T> {
+    Append { values: Vec<T> },
+    Clear,
+    PushFront { value: T },
+    PushBack { value: T },
+    PopFront,
+    PopBack,
+    Insert { index: usize, value: T },
+    Set { index: usize, value: T },
+    Remove { index: usize },
+    Truncate { length: usize },
+    Reset { values: Vec<T> },
+}
+
+impl<T> ListDiff<T> {
+    /// Wendet die Änderung an. Indizes außerhalb der Liste werden ignoriert
+    /// bzw. auf das Ende begrenzt, statt zu paniken.
+    pub fn apply(self, list: &mut Vec<T>) {
+        match self {
+            Self::Append { values } => list.extend(values),
+            Self::Clear => list.clear(),
+            Self::PushFront { value } => list.insert(0, value),
+            Self::PushBack { value } => list.push(value),
+            Self::PopFront => {
+                if !list.is_empty() {
+                    list.remove(0);
+                }
+            }
+            Self::PopBack => {
+                list.pop();
+            }
+            Self::Insert { index, value } => list.insert(index.min(list.len()), value),
+            Self::Set { index, value } => {
+                if let Some(slot) = list.get_mut(index) {
+                    *slot = value;
+                }
+            }
+            Self::Remove { index } => {
+                if index < list.len() {
+                    list.remove(index);
+                }
+            }
+            Self::Truncate { length } => list.truncate(length),
+            Self::Reset { values } => *list = values,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomSummary {
+    pub id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
+    pub unread: u64,
+    pub mentions: u64,
+    pub last_message: Option<String>,
+    /// Millisekunden seit Unix-Epoche.
+    pub last_activity_ms: Option<u64>,
+    pub is_direct: bool,
+    pub is_encrypted: bool,
+    pub is_invite: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelineItem {
+    /// Stabil über Änderungen hinweg, eindeutig innerhalb eines Raums.
+    pub key: String,
+    pub kind: TimelineKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+// Nachrichten sind der Normalfall; Boxen würde nur die Oberfläche umständlicher machen.
+#[allow(clippy::large_enum_variant)]
+pub enum TimelineKind {
+    Message(Message),
+    DayDivider {
+        timestamp_ms: u64,
+    },
+    ReadMarker,
+    /// Statusereignisse, gelöschte oder nicht entschlüsselbare Nachrichten.
+    Notice {
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub sender_id: String,
+    pub sender_name: String,
+    pub body: String,
+    /// Millisekunden seit Unix-Epoche.
+    pub timestamp_ms: u64,
+    pub is_own: bool,
+    pub edited: bool,
+    /// `EditText` ist für diese Nachricht möglich.
+    pub editable: bool,
+    pub send_state: SendState,
+    pub reactions: Vec<Reaction>,
+    pub reply_to: Option<ReplyPreview>,
+    /// Gesetzt bei Bildern, Dateien, Audio und Video.
+    pub attachment: Option<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub filename: String,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Image,
+    File,
+    Audio,
+    Video,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub room_id: String,
+    pub room_name: String,
+    pub sender_name: String,
+    pub body: String,
+    pub is_mention: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub room_id: String,
+    pub event_id: String,
+    pub sender_name: String,
+    pub body: String,
+    /// Millisekunden seit Unix-Epoche.
+    pub timestamp_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
+    /// 0 für oberste Ebene, 1 für Unter-Spaces.
+    pub level: u8,
+    /// Räume in diesem Space einschließlich seiner Unter-Spaces.
+    pub room_ids: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendState {
+    Sent,
+    Pending,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub key: String,
+    pub count: u32,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyPreview {
+    pub sender_name: String,
+    pub body: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_follows_vector_diff_semantics() {
+        let mut list = vec![1, 2, 3];
+        for diff in [
+            ListDiff::PushFront { value: 0 },
+            ListDiff::Insert { index: 2, value: 9 },
+            ListDiff::Set { index: 0, value: 7 },
+            ListDiff::Remove { index: 1 },
+            ListDiff::PopBack,
+            ListDiff::Append { values: vec![4, 5] },
+            ListDiff::Truncate { length: 3 },
+        ] {
+            diff.apply(&mut list);
+        }
+        assert_eq!(list, [7, 9, 2]);
+    }
+
+    #[test]
+    fn debug_hides_password() {
+        let command = Command::Login {
+            homeserver: "h".into(),
+            username: "u".into(),
+            password: "geheim".into(),
+        };
+        assert!(!format!("{command:?}").contains("geheim"));
+    }
+}

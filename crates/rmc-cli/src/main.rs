@@ -1,0 +1,334 @@
+//! Headless-Testwerkzeug für rmc-core.
+//!
+//! Liest Befehle zeilenweise von stdin und gibt die Ereignisse des Kerns aus.
+
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+use rmc_core::{
+    Command, CoreConfig, CoreEvent, CoreHandle, RoomSummary, Space, TimelineItem, TimelineKind,
+    VerificationState,
+};
+
+const HELP: &str = "\
+Befehle:
+  login <homeserver> <benutzer>   Passwort aus RMC_PASSWORD oder Abfrage
+  restore                         gespeicherte Sitzung laden
+  rooms                           Raumliste anzeigen
+  open <nr|raum-id>               Raum öffnen
+  show                            Timeline des offenen Raums anzeigen
+  more                            ältere Nachrichten laden
+  send <text>                     Nachricht senden
+  reply <nr> <text>               auf die Nachricht <nr> antworten
+  edit <nr> <text>                eigene Nachricht ändern
+  react <nr> <emoji>              Reaktion setzen oder zurücknehmen
+  accept-invite <nr> | leave <nr> Einladung annehmen, Raum verlassen
+  spaces                          Spaces anzeigen
+  thumb <nr> | save <nr> <pfad>   Vorschau laden, Anhang speichern
+  file <pfad>                     Datei senden
+  search <text> | find <text>     überall bzw. im offenen Raum suchen
+  close                           Raum schließen
+  verify                          andere eigene Geräte um Verifizierung bitten
+  accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
+  backup                          Schlüssel-Backup einrichten
+  recover                         Backup laden (Schlüssel aus RMC_RECOVERY_KEY oder Abfrage)
+  logout                          abmelden und lokale Daten löschen
+  quit                            beenden";
+
+#[derive(Default)]
+struct View {
+    rooms: Vec<RoomSummary>,
+    open: Option<String>,
+    timeline: Vec<TimelineItem>,
+    spaces: Vec<Space>,
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let data_dir = match (args.next().as_deref(), args.next()) {
+        (Some("--data-dir"), Some(dir)) => PathBuf::from(dir),
+        (None, _) => PathBuf::from(".rmc-data"),
+        _ => {
+            eprintln!("Aufruf: rmc-cli [--data-dir <verzeichnis>]\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
+
+    let (core, mut events) = rmc_core::start(CoreConfig { data_dir });
+    let view = Arc::new(Mutex::new(View::default()));
+    let printer = thread::spawn({
+        let view = view.clone();
+        move || {
+            while let Some(event) = events.blocking_recv() {
+                handle(
+                    &mut view.lock().unwrap_or_else(PoisonError::into_inner),
+                    event,
+                );
+            }
+        }
+    });
+
+    println!("{HELP}");
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
+        let command = match verb {
+            "" => continue,
+            "quit" => break,
+            "login" => login(rest),
+            "restore" => Some(Command::RestoreSession),
+            "logout" => Some(Command::Logout),
+            "edit" | "react" => rest.split_once(' ').and_then(|(number, value)| {
+                let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+                let (room_id, key) = (view.open.clone()?, item.key.clone());
+                Some(if verb == "edit" {
+                    Command::EditText {
+                        room_id,
+                        key,
+                        body: value.into(),
+                    }
+                } else {
+                    Command::ToggleReaction {
+                        room_id,
+                        key,
+                        reaction: value.into(),
+                    }
+                })
+            }),
+            "spaces" => {
+                for space in &view.spaces {
+                    println!(
+                        "{}{}  ({} Räume)",
+                        "  ".repeat(space.level.into()),
+                        space.name,
+                        space.room_ids.len()
+                    );
+                }
+                continue;
+            }
+            "accept-invite" => {
+                room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
+            }
+            "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
+            "thumb" => {
+                item_key(&view, rest).map(|(room_id, key)| Command::FetchThumbnail { room_id, key })
+            }
+            "save" => rest.split_once(' ').and_then(|(number, path)| {
+                let (room_id, key) = item_key(&view, number)?;
+                Some(Command::SaveAttachment {
+                    room_id,
+                    key,
+                    path: path.into(),
+                })
+            }),
+            "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
+                room_id,
+                path: rest.into(),
+            }),
+            "search" if !rest.is_empty() => Some(Command::Search {
+                query: rest.into(),
+                room_id: None,
+            }),
+            "find" if !rest.is_empty() => view.open.clone().map(|room_id| Command::Search {
+                query: rest.into(),
+                room_id: Some(room_id),
+            }),
+            "verify" => Some(Command::RequestVerification),
+            "accept" => Some(Command::AcceptVerification),
+            "match" => Some(Command::ConfirmVerification),
+            "cancel" => Some(Command::CancelVerification),
+            "backup" => Some(Command::EnableRecovery),
+            "recover" => std::env::var("RMC_RECOVERY_KEY")
+                .ok()
+                .or_else(|| rpassword::prompt_password("Wiederherstellungsschlüssel: ").ok())
+                .map(|secret| Command::Recover { secret }),
+            "rooms" => {
+                print_rooms(&view.rooms);
+                continue;
+            }
+            "show" => {
+                view.timeline.iter().enumerate().for_each(print_item);
+                continue;
+            }
+            "open" => open(&core, &mut view, rest),
+            "close" => view.open.take().map(|room_id| {
+                view.timeline.clear();
+                Command::CloseRoom { room_id }
+            }),
+            "more" => view
+                .open
+                .clone()
+                .map(|room_id| Command::PaginateBack { room_id, count: 20 }),
+            "send" if !rest.is_empty() => send(&view, rest, None),
+            "reply" => rest.split_once(' ').and_then(|(number, body)| {
+                let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+                send(&view, body, Some(item.key.clone()))
+            }),
+            _ => None,
+        };
+        match command {
+            Some(command) => {
+                core.send(command);
+            }
+            None => println!("{HELP}"),
+        }
+    }
+
+    core.send(Command::Shutdown);
+    let _ = printer.join();
+}
+
+fn login(rest: &str) -> Option<Command> {
+    let (homeserver, username) = rest.split_once(' ')?;
+    let password = match std::env::var("RMC_PASSWORD") {
+        Ok(password) => password,
+        Err(_) => rpassword::prompt_password("Passwort: ").ok()?,
+    };
+    Some(Command::Login {
+        homeserver: homeserver.into(),
+        username: username.into(),
+        password,
+    })
+}
+
+fn open(core: &CoreHandle, view: &mut View, rest: &str) -> Option<Command> {
+    let room_id = match rest.parse::<usize>() {
+        Ok(number) => view.rooms.get(number)?.id.clone(),
+        Err(_) if rest.starts_with('!') => rest.to_owned(),
+        Err(_) => return None,
+    };
+    if view.open.as_ref() != Some(&room_id) {
+        if let Some(previous) = view.open.replace(room_id.clone()) {
+            core.send(Command::CloseRoom { room_id: previous });
+        }
+        view.timeline.clear();
+    }
+    Some(Command::OpenRoom { room_id })
+}
+
+fn room_id(view: &View, number: &str) -> Option<String> {
+    Some(view.rooms.get(number.parse::<usize>().ok()?)?.id.clone())
+}
+
+fn item_key(view: &View, number: &str) -> Option<(String, String)> {
+    let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+    Some((view.open.clone()?, item.key.clone()))
+}
+
+fn send(view: &View, body: &str, reply_to: Option<String>) -> Option<Command> {
+    Some(Command::SendText {
+        room_id: view.open.clone()?,
+        body: body.into(),
+        reply_to,
+    })
+}
+
+fn handle(view: &mut View, event: CoreEvent) {
+    match event {
+        CoreEvent::Session(state) => println!("* Sitzung: {state:?}"),
+        CoreEvent::Sync(state) => println!("* Sync: {state:?}"),
+        CoreEvent::RoomList(diffs) => {
+            diffs
+                .into_iter()
+                .for_each(|diff| diff.apply(&mut view.rooms));
+            println!("* Raumliste: {} Räume", view.rooms.len());
+        }
+        CoreEvent::Timeline { room_id, diffs } if view.open.as_ref() == Some(&room_id) => {
+            diffs
+                .into_iter()
+                .for_each(|diff| diff.apply(&mut view.timeline));
+            println!("* Timeline: {} Einträge", view.timeline.len());
+            view.timeline.iter().enumerate().for_each(print_item);
+        }
+        CoreEvent::Timeline { .. } => {}
+        CoreEvent::Pagination {
+            loading,
+            reached_start,
+            ..
+        } => println!("* Blättern: lädt={loading} Anfang erreicht={reached_start}"),
+        CoreEvent::Error { message } => println!("! {message}"),
+        CoreEvent::Spaces(spaces) => {
+            println!("* Spaces: {}", spaces.len());
+            view.spaces = spaces;
+        }
+        CoreEvent::Thumbnail { data, .. } => match data {
+            Some(data) => println!("* Vorschau: {} Bytes", data.len()),
+            None => println!("* Keine Vorschau"),
+        },
+        CoreEvent::AttachmentSaved { path, .. } => println!("* Gespeichert: {}", path.display()),
+        CoreEvent::Notification(n) => println!(
+            "* Benachrichtigung{}: {} in {}: {}",
+            if n.is_mention { " (Erwähnung)" } else { "" },
+            n.sender_name,
+            n.room_name,
+            n.body
+        ),
+        CoreEvent::SearchResults {
+            results,
+            incomplete,
+            ..
+        } => {
+            println!("* Treffer: {} unvollständig={incomplete}", results.len());
+            for hit in results {
+                println!("    {}: {}", hit.sender_name, hit.body);
+            }
+        }
+        CoreEvent::Encryption {
+            device_verified,
+            recovery,
+        } => println!("* Verschlüsselung: verifiziert={device_verified} Backup={recovery:?}"),
+        CoreEvent::Verification(VerificationState::Emojis(emojis)) => {
+            println!("* Emojis vergleichen, dann 'match' oder 'cancel':");
+            for emoji in emojis {
+                println!("    {} {}", emoji.symbol, emoji.description);
+            }
+        }
+        CoreEvent::Verification(state) => println!("* Verifizierung: {state:?}"),
+        CoreEvent::RecoveryKey { key } => println!(
+            "* Wiederherstellungsschlüssel, jetzt sicher notieren: {}",
+            key.0
+        ),
+    }
+}
+
+fn print_rooms(rooms: &[RoomSummary]) {
+    for (number, room) in rooms.iter().enumerate() {
+        println!(
+            "{number:>3}  {}{}{}  [{} ungelesen]  {}",
+            if room.is_invite { "(Einladung) " } else { "" },
+            if room.is_encrypted { "🔒 " } else { "" },
+            room.name,
+            room.unread,
+            room.last_message.as_deref().unwrap_or(""),
+        );
+    }
+}
+
+fn print_item((number, item): (usize, &TimelineItem)) {
+    let text = match &item.kind {
+        TimelineKind::Message(message) => {
+            let reply = message
+                .reply_to
+                .as_ref()
+                .map(|to| format!("(zu {}: {}) ", to.sender_name, to.body))
+                .unwrap_or_default();
+            let edited = if message.edited { " (bearbeitet)" } else { "" };
+            let reactions: String = message
+                .reactions
+                .iter()
+                .map(|r| format!(" {}×{}", r.key, r.count))
+                .collect();
+            format!(
+                "{}: {reply}{}{edited}{reactions} [{:?}]",
+                message.sender_name, message.body, message.send_state
+            )
+        }
+        TimelineKind::DayDivider { timestamp_ms } => format!("--- Tag {timestamp_ms} ---"),
+        TimelineKind::ReadMarker => "--- gelesen bis hier ---".into(),
+        TimelineKind::Notice { text } => format!("({text})"),
+    };
+    println!("{number:>3}  {text}");
+}
