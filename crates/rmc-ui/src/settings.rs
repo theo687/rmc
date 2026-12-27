@@ -202,6 +202,7 @@ impl AppView {
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings = true;
+        self.close_room_settings();
         self.side_open = false;
         self.room_menu = false;
         // Damit Esc in der Ansicht ankommt.
@@ -217,30 +218,7 @@ impl AppView {
         flip: fn(&mut Settings),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let c = colors(cx);
-        let knob = div()
-            .flex_none()
-            .w(px(44.))
-            .h(px(26.))
-            .p(px(3.))
-            .flex()
-            .rounded(px(13.))
-            .bg(if checked { c.primary } else { c.edge })
-            .when(checked, |track| track.justify_end())
-            .child(div().size(px(20.)).rounded_full().bg(c.panel));
-        setting_row(title, text, &c)
-            .child(knob)
-            .id(id)
-            .role(Role::Switch)
-            .aria_label(title)
-            .aria_toggled(if checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .tab_index(0)
-            .focus_visible(|row| row.border_color(c.text))
-            .cursor_pointer()
+        switch_row(id, title, text, checked, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.edit_settings(flip, cx)))
     }
 
@@ -501,18 +479,8 @@ impl AppView {
                     },
                 )),
             );
-        let section = |title: &'static str| {
-            div().flex().flex_col().child(
-                div()
-                    .mb_1()
-                    .type_scale(TEXT_SMALL)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.muted)
-                    .child(title),
-            )
-        };
-        let security = section("Sicherheit").children(self.security_rows(cx));
-        let notifications = section("Benachrichtigungen")
+        let security = section("Sicherheit", &c).children(self.security_rows(cx));
+        let notifications = section("Benachrichtigungen", &c)
             .child(self.setting_switch(
                 "setting-notifications",
                 "Desktop-Benachrichtigungen",
@@ -534,79 +502,136 @@ impl AppView {
             .flex_col()
             .gap_6()
             .child(self.appearance_row(cx))
-            .child(section("Farben").gap_2().child(self.theme_tiles(cx)))
+            .child(section("Farben", &c).gap_2().child(self.theme_tiles(cx)))
             .child(
-                section("Chathintergrund")
+                section("Chathintergrund", &c)
                     .gap_2()
                     .child(self.background_tiles(cx))
                     .children(self.background_status(cx)),
             );
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .h(HEADER_HEIGHT)
-                    .pl_5()
-                    .pr_3()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .type_scale(TEXT_HEAD)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Einstellungen"),
-                    )
-                    .child(
-                        icon_button(
-                            "close-settings",
-                            Glyph::Close,
-                            px(44.),
-                            "Einstellungen schließen (Esc)",
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_settings = false;
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(hairline(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div().size_full().overflow_y_scrollbar().child(
-                            div().w_full().flex().justify_center().child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(560.))
-                                    .px_5()
-                                    .pt_7()
-                                    .pb_10()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_8()
-                                    .child(account)
-                                    .child(security)
-                                    .child(notifications)
-                                    .child(looks),
-                            ),
-                        ),
-                    )
-                    .child(edge_fade(c.chat, px(14.), true)),
-            )
+        let close = icon_button(
+            "close-settings",
+            Glyph::Close,
+            px(44.),
+            "Einstellungen schließen (Esc)",
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_settings = false;
+            cx.notify();
+        }));
+        settings_page(
+            "Einstellungen",
+            close,
+            [account, security, notifications, looks],
+            cx,
+        )
     }
 }
 
+/// Seite im Hauptbereich: Kopfzeile, darunter die Abschnitte in einer Spalte.
+pub(crate) fn settings_page(
+    title: &'static str,
+    close: Button,
+    sections: impl IntoIterator<Item = Div>,
+    cx: &App,
+) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_none()
+                .h(HEADER_HEIGHT)
+                .pl_5()
+                .pr_3()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .type_scale(TEXT_HEAD)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(close),
+        )
+        .child(hairline(cx))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div().size_full().overflow_y_scrollbar().child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(560.))
+                                .px_5()
+                                .pt_7()
+                                .pb_10()
+                                .flex()
+                                .flex_col()
+                                .gap_8()
+                                .children(sections),
+                        ),
+                    ),
+                )
+                .child(edge_fade(colors(cx).chat, px(14.), true)),
+        )
+}
+
+/// Abschnitt mit Überschrift.
+pub(crate) fn section(title: &'static str, c: &Colors) -> Div {
+    div().flex().flex_col().child(
+        div()
+            .mb_1()
+            .type_scale(TEXT_SMALL)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c.muted)
+            .child(title),
+    )
+}
+
+/// Zeile, die als Ganzes ein Schalter ist.
+pub(crate) fn switch_row(
+    id: &'static str,
+    title: &'static str,
+    text: &'static str,
+    checked: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    let knob = div()
+        .flex_none()
+        .w(px(44.))
+        .h(px(26.))
+        .p(px(3.))
+        .flex()
+        .rounded(px(13.))
+        .bg(if checked { c.primary } else { c.edge })
+        .when(checked, |track| track.justify_end())
+        .child(div().size(px(20.)).rounded_full().bg(c.panel));
+    setting_row(title, text, &c)
+        .child(knob)
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(title)
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .tab_index(0)
+        .focus_visible(|row| row.border_color(c.text))
+        .cursor_pointer()
+}
+
 /// Zeile mit Titel und Erklärung; das Bedienelement folgt als Kind rechts.
-fn setting_row(title: &'static str, text: &'static str, c: &Colors) -> Div {
+pub(crate) fn setting_row(title: &'static str, text: impl Into<SharedString>, c: &Colors) -> Div {
     div()
         .min_h(px(64.))
         .py_2()
@@ -616,11 +641,12 @@ fn setting_row(title: &'static str, text: &'static str, c: &Colors) -> Div {
         .border_b_1()
         .border_color(c.line)
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(title)
-                .child(div().type_scale(TEXT_SMALL).text_color(c.muted).child(text)),
+            div().flex_1().min_w_0().child(title).child(
+                div()
+                    .type_scale(TEXT_SMALL)
+                    .text_color(c.muted)
+                    .child(text.into()),
+            ),
         )
 }
 

@@ -1,10 +1,11 @@
 //! Benachrichtigungen nach den Push-Regeln des Kontos.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use matrix_sdk::Client;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedTimelineEvent;
+use matrix_sdk::notification_settings::{NotificationSettings, RoomNotificationMode};
 use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId};
 
@@ -38,7 +39,13 @@ impl Seen {
     }
 }
 
-pub(crate) async fn register(client: &Client, events: Events) {
+/// `settings` ist schwach, sonst hielte der Client sich über den Handler selbst
+/// am Leben und seine Dateien blieben nach dem Abmelden offen.
+pub(crate) async fn register(
+    client: &Client,
+    settings: Weak<NotificationSettings>,
+    events: Events,
+) {
     // Alles davor ist Rückstand, auch wenn es jetzt erst ankommt.
     let since = u64::from(MilliSecondsSinceUnixEpoch::now().get()).saturating_sub(CLOCK_SKEW_MS);
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -46,6 +53,7 @@ pub(crate) async fn register(client: &Client, events: Events) {
         .register_notification_handler(move |notification, room, client| {
             let events = events.clone();
             let seen = seen.clone();
+            let settings = settings.clone();
             async move {
                 let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &notification.event else {
                     return;
@@ -55,6 +63,16 @@ pub(crate) async fn register(client: &Client, events: Events) {
                 };
                 if u64::from(event.origin_server_ts().get()) < since
                     || Some(event.sender()) == client.user_id()
+                {
+                    return;
+                }
+                // Der Sync wertet die Regeln vom Server aus. Gerade stumm
+                // geschaltet ist der Raum hier schon vorher.
+                if let Some(settings) = settings.upgrade()
+                    && settings
+                        .get_user_defined_room_notification_mode(room.room_id())
+                        .await
+                        == Some(RoomNotificationMode::Mute)
                 {
                     return;
                 }

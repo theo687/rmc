@@ -6,14 +6,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
+use matrix_sdk::notification_settings::NotificationSettings;
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::crypto::{self, Flow};
+use crate::room_details::{self, Stale};
 use crate::store::{self, Account, Secrets};
 use crate::timeline::OpenRoom;
 use crate::{
@@ -43,6 +45,11 @@ struct Active {
     sync: Arc<SyncService>,
     open_rooms: HashMap<String, OpenRoom>,
     verification: Flow,
+    notifications: Arc<NotificationSettings>,
+    /// Raum, dessen Einstellungen beobachtet werden.
+    watched: Option<AbortHandle>,
+    /// Weckt die Beobachtung nach eigenen Änderungen.
+    stale: Arc<Stale>,
     /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
     tasks: JoinSet<()>,
 }
@@ -292,7 +299,8 @@ async fn activate(
     );
     tasks.spawn(supervise_sync(client.clone(), sync.clone(), events.clone()));
     media::limit_cache(&client, events).await;
-    notify::register(&client, events.clone()).await;
+    let notifications = room_details::notification_settings(&client).await;
+    notify::register(&client, Arc::downgrade(&notifications), events.clone()).await;
     tasks.spawn(rooms::watch(sync.room_list_service(), events.clone()));
     tasks.spawn(spaces::watch(client.clone(), events.clone()));
     let verification = Flow::default();
@@ -317,6 +325,9 @@ async fn activate(
         sync,
         open_rooms: HashMap::new(),
         verification,
+        notifications,
+        watched: None,
+        stale: Arc::default(),
         tasks,
     })
 }
@@ -463,6 +474,29 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
             session
                 .tasks
                 .spawn(media::avatar(client, url, events.clone()));
+        }
+        Command::WatchRoom { room_id } => {
+            if let Some(previous) = session.watched.take() {
+                previous.abort();
+            }
+            if let Some(room_id) = room_id {
+                let room = known_room(&session.client, &room_id)?;
+                session.watched = Some(session.tasks.spawn(room_details::watch(
+                    room,
+                    session.notifications.clone(),
+                    session.stale.clone(),
+                    events.clone(),
+                )));
+            }
+        }
+        Command::ChangeRoom { room_id, change } => {
+            session.tasks.spawn(room_details::change(
+                known_room(&session.client, &room_id)?,
+                session.notifications.clone(),
+                session.stale.clone(),
+                change,
+                events.clone(),
+            ));
         }
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;

@@ -50,6 +50,7 @@ impl AppView {
             && self.invite.is_none()
             && self.message_search.is_none()
             && !self.show_settings
+            && self.room_settings.is_none()
             && self.open.active() == Some(notification.room_id.as_str());
         if !self.settings.notifications || visible {
             return;

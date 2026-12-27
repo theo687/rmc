@@ -9,9 +9,10 @@ use std::{
 };
 
 use rmc_core::{
-    Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, MentionNames, Message,
-    Reaction, RecoveryState, ReplyPreview, RoomSummary, SearchHit, Secret, SendState, SessionState,
-    Space, SyncState, TimelineItem, TimelineKind, VerificationState,
+    Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Member, MemberRole,
+    MentionNames, Message, NotificationMode, Reaction, RecoveryState, ReplyPreview, RoomChange,
+    RoomDetails, RoomRights, RoomSummary, SearchHit, Secret, SendState, SessionState, Space,
+    SyncState, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -93,9 +94,10 @@ const ROOMS: [DemoRoom; 6] = [
         encrypted: true,
     },
 ];
-/// Hier darf man auch Nachrichten anderer löschen.
+/// Hier ist man Admin und darf auch Nachrichten anderer löschen.
 const MODERATED_ROOM: &str = "!team:demo";
 const LOAD_TEST_ROOM: &str = "!load:demo";
+const LOAD_TEST_MEMBERS: usize = 20_000;
 const BODIES: [&str; 6] = [
     "Kurzes Update.",
     "Äpfel, Öl und Übermut: Umlaute und ß werden sauber dargestellt.",
@@ -413,6 +415,7 @@ fn rooms() -> Vec<RoomSummary> {
             is_direct: room.name == "Anna",
             is_encrypted: room.encrypted,
             is_invite: false,
+            is_favourite: false,
         })
         .collect()
 }
@@ -424,6 +427,8 @@ struct Demo {
     sent: usize,
     joined: Vec<String>,
     left: Vec<String>,
+    /// Einstellungen und Mitglieder der Räume, die schon angesehen wurden.
+    settings: HashMap<String, (RoomDetails, Vec<Member>)>,
 }
 
 impl Demo {
@@ -510,28 +515,179 @@ fn toggle(reactions: &mut Vec<Reaction>, key: String) {
     }
 }
 
-/// Raumliste samt einer Einladung, abzüglich verlassener Räume.
-fn room_list(joined: &[String], left: &[String]) -> CoreEvent {
-    let mut values = rooms();
-    values.push(RoomSummary {
-        id: "!einladung:demo".into(),
-        name: "Lesekreis".into(),
+fn member(name: &str, role: MemberRole, removable: bool) -> Member {
+    Member {
+        user_id: format!("@{}:demo", name.to_lowercase()),
+        name: name.into(),
         avatar_url: None,
-        unread: 0,
-        mentions: 0,
-        last_message: None,
-        last_sender: None,
-        last_is_own: false,
-        last_activity_ms: None,
-        is_direct: false,
-        is_encrypted: false,
-        is_invite: true,
-    });
-    for room in &mut values {
-        room.is_invite &= !joined.contains(&room.id);
+        role,
+        is_invited: false,
+        is_own: name == "Du",
+        removable: removable && name != "Du",
     }
-    values.retain(|room| !left.contains(&room.id));
-    CoreEvent::RoomList(vec![ListDiff::Reset { values }])
+}
+
+/// Ausgangslage eines Raums. Außerhalb von `MODERATED_ROOM` darf man nichts ändern.
+fn room_settings(room: &RoomSummary) -> (RoomDetails, Vec<Member>) {
+    let admin = room.id == MODERATED_ROOM;
+    let (first, own) = if admin {
+        (MemberRole::Moderator, MemberRole::Admin)
+    } else {
+        (MemberRole::Admin, MemberRole::Member)
+    };
+    let mut members = if room.is_direct {
+        vec![
+            member("Anna", MemberRole::Admin, false),
+            member("Du", MemberRole::Admin, false),
+        ]
+    } else {
+        let mut members = vec![
+            member("Anna", first, admin),
+            member("Ben", MemberRole::Member, admin),
+            member("Du", own, false),
+            Member {
+                is_invited: true,
+                ..member("Mira", MemberRole::Member, admin)
+            },
+        ];
+        members.sort_by_key(|member| (member.is_invited, std::cmp::Reverse(member.role)));
+        members
+    };
+    if room.id == LOAD_TEST_ROOM {
+        members.extend(
+            (1..=LOAD_TEST_MEMBERS)
+                .map(|i| member(&format!("Mitglied-{i}"), MemberRole::Member, false)),
+        );
+    }
+    let details = RoomDetails {
+        room_id: room.id.clone(),
+        name: (!room.is_direct).then(|| room.name.clone()),
+        topic: match room.id.as_str() {
+            "!team:demo" => Some("Bericht, Termine und was sonst ansteht".into()),
+            "!pi:demo" => Some("Alles rund um den kleinen Rechner im Regal".into()),
+            _ => None,
+        },
+        avatar_url: room.avatar_url.clone(),
+        is_direct: room.is_direct,
+        is_favourite: false,
+        is_encrypted: Some(room.is_encrypted),
+        member_count: members.len() as u64,
+        notifications: NotificationMode::All,
+        default_notifications: NotificationMode::All,
+        rights: RoomRights {
+            name: admin,
+            topic: admin,
+            avatar: admin,
+            encryption: admin,
+            invite: admin,
+        },
+    };
+    (details, members)
+}
+
+impl Demo {
+    /// Raumliste samt einer Einladung, abzüglich verlassener Räume.
+    fn summaries(&self) -> Vec<RoomSummary> {
+        let mut values = rooms();
+        values.push(RoomSummary {
+            id: "!einladung:demo".into(),
+            name: "Lesekreis".into(),
+            avatar_url: None,
+            unread: 0,
+            mentions: 0,
+            last_message: None,
+            last_sender: None,
+            last_is_own: false,
+            last_activity_ms: None,
+            is_direct: false,
+            is_encrypted: false,
+            is_invite: true,
+            is_favourite: false,
+        });
+        for room in &mut values {
+            room.is_invite &= !self.joined.contains(&room.id);
+            if let Some((details, _)) = self.settings.get(&room.id) {
+                if let Some(name) = &details.name {
+                    room.name.clone_from(name);
+                }
+                room.avatar_url.clone_from(&details.avatar_url);
+                room.is_encrypted = details.is_encrypted == Some(true);
+                room.is_favourite = details.is_favourite;
+            }
+        }
+        values.retain(|room| !self.left.contains(&room.id));
+        values
+    }
+
+    fn room_list(&self) -> CoreEvent {
+        CoreEvent::RoomList(vec![ListDiff::Reset {
+            values: self.summaries(),
+        }])
+    }
+
+    fn settings(&mut self, room_id: &str) -> Option<&mut (RoomDetails, Vec<Member>)> {
+        if !self.settings.contains_key(room_id) {
+            let room = self.summaries().into_iter().find(|r| r.id == room_id)?;
+            self.settings
+                .insert(room_id.to_owned(), room_settings(&room));
+        }
+        self.settings.get_mut(room_id)
+    }
+
+    fn watch(&mut self, room_id: String) -> Vec<CoreEvent> {
+        let Some((details, members)) = self.settings(&room_id).cloned() else {
+            return Vec::new();
+        };
+        vec![
+            CoreEvent::RoomDetails(details),
+            CoreEvent::RoomMembers { room_id, members },
+        ]
+    }
+
+    fn change_room(&mut self, room_id: String, change: RoomChange) -> Vec<CoreEvent> {
+        let Some((details, members)) = self.settings(&room_id) else {
+            return Vec::new();
+        };
+        let mut error = None;
+        match &change {
+            RoomChange::Profile { name, topic } => {
+                if let Some(name) = name {
+                    details.name = Some(name.clone()).filter(|name| !name.is_empty());
+                }
+                if let Some(topic) = topic {
+                    details.topic = Some(topic.clone()).filter(|topic| !topic.is_empty());
+                }
+            }
+            RoomChange::Avatar(path) => {
+                details.avatar_url = path.as_ref().map(|_| "mxc://demo/bild".into());
+            }
+            RoomChange::Notifications(mode) => {
+                details.notifications = mode.unwrap_or(details.default_notifications);
+            }
+            RoomChange::Favourite(favourite) => details.is_favourite = *favourite,
+            // Zeigt auch den Fall, dass der Server ablehnt.
+            RoomChange::Invite(user_id) if !user_id.ends_with(":demo") => {
+                error = Some("Der Server hat abgelehnt: Unbekannter Server".into());
+            }
+            RoomChange::Invite(user_id) => members.push(Member {
+                user_id: user_id.clone(),
+                name: format::local_part(user_id).to_owned(),
+                is_invited: true,
+                ..member("", MemberRole::Member, true)
+            }),
+            RoomChange::Remove(user_id) => members.retain(|m| m.user_id != *user_id),
+            RoomChange::EnableEncryption => details.is_encrypted = Some(true),
+        }
+        details.member_count = members.len() as u64;
+        let mut events = self.watch(room_id.clone());
+        events.push(self.room_list());
+        events.push(CoreEvent::RoomChanged {
+            room_id,
+            change,
+            error,
+        });
+        events
+    }
 }
 
 fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
@@ -541,7 +697,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 user_id: "@du:demo".into(),
             }),
             CoreEvent::Sync(SyncState::Running),
-            room_list(&[], &[]),
+            Demo::default().room_list(),
             CoreEvent::Spaces(vec![Space {
                 id: "!technik:demo".into(),
                 name: "Technik".into(),
@@ -676,11 +832,11 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         }),
         Command::AcceptInvite { room_id } => {
             demo.joined.push(room_id);
-            vec![room_list(&demo.joined, &demo.left)]
+            vec![demo.room_list()]
         }
         Command::LeaveRoom { room_id } => {
             demo.left.push(room_id);
-            vec![room_list(&demo.joined, &demo.left)]
+            vec![demo.room_list()]
         }
         Command::FetchThumbnail { room_id, key } => vec![CoreEvent::Thumbnail {
             room_id,
@@ -725,7 +881,12 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             url,
             data: Some(Arc::new(DEMO_IMAGE.to_vec())),
         }],
-        Command::SendFile { .. }
+        Command::WatchRoom {
+            room_id: Some(room_id),
+        } => demo.watch(room_id),
+        Command::ChangeRoom { room_id, change } => demo.change_room(room_id, change),
+        Command::WatchRoom { room_id: None }
+        | Command::SendFile { .. }
         | Command::CloseRoom { .. }
         | Command::PaginateBack { .. }
         | Command::Shutdown => Vec::new(),
@@ -803,5 +964,26 @@ mod tests {
             );
             assert_eq!(refused, !allowed, "{room_id}");
         }
+    }
+
+    #[test]
+    fn favourites_and_new_names_reach_the_room_list() {
+        let mut demo = Demo::default();
+        for change in [
+            RoomChange::Favourite(true),
+            RoomChange::Profile {
+                name: Some("Team".into()),
+                topic: None,
+            },
+        ] {
+            let room_id = MODERATED_ROOM.into();
+            respond(Command::ChangeRoom { room_id, change }, &mut demo);
+        }
+        let rooms = demo.summaries();
+        let room = rooms.iter().find(|room| room.id == MODERATED_ROOM).unwrap();
+        assert!(room.is_favourite);
+        assert_eq!(room.name, "Team");
+        let topic = &demo.settings[MODERATED_ROOM].0.topic;
+        assert!(topic.is_some(), "das Thema bleibt");
     }
 }

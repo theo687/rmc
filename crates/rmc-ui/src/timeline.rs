@@ -109,6 +109,21 @@ impl AppView {
         } else {
             (Glyph::LockOpen, "Nicht verschlüsselt")
         };
+        let entry = |id: &'static str, label: &'static str, ink: Hsla| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .h(px(40.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded(px(8.))
+                .text_color(ink)
+                .cursor_pointer()
+                .hover(move |item| item.bg(c.hover))
+                .child(label)
+        };
         let menu = self.room_menu.then(|| {
             deferred(
                 div()
@@ -128,35 +143,43 @@ impl AppView {
                         cx.notify();
                     }))
                     .child(
-                        div()
-                            .id("leave")
-                            .role(Role::Button)
-                            .aria_label("Raum verlassen")
-                            .h(px(40.))
-                            .px_3()
-                            .flex()
-                            .items_center()
-                            .rounded(px(8.))
-                            .text_color(c.danger)
-                            .cursor_pointer()
-                            .hover(move |item| item.bg(c.hover))
-                            .child("Raum verlassen")
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        entry("room-settings", "Raumeinstellungen", c.text).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.open_room_settings(window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        entry("leave", "Raum verlassen", c.danger).on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.room_menu = false;
                                 this.confirm_leave = true;
                                 this.focus_view(window, cx);
-                            })),
+                            },
+                        )),
                     ),
             )
         });
-        div()
-            .flex_none()
-            .h(HEADER_HEIGHT)
-            .pl_5()
+        let title = div()
+            .id("room-title")
+            .role(Role::Button)
+            .aria_label("Raumeinstellungen öffnen")
+            .tab_index(0)
+            .max_w_full()
+            .ml(px(-8.))
+            .py_1()
+            .pl_2()
             .pr_3()
             .flex()
             .items_center()
             .gap_3()
+            .rounded(RADIUS)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(|title| title.border_color(c.text))
+            .cursor_pointer()
+            .hover(move |title| title.bg(c.hover))
+            .on_click(cx.listener(|this, _, window, cx| this.open_room_settings(window, cx)))
             .child(self.face(
                 room.avatar_url.as_deref(),
                 &room.id,
@@ -167,7 +190,6 @@ impl AppView {
             ))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .child(
                         div()
@@ -186,7 +208,16 @@ impl AppView {
                             .child(glyph(icon, px(13.)))
                             .child(security),
                     ),
-            )
+            );
+        div()
+            .flex_none()
+            .h(HEADER_HEIGHT)
+            .pl_5()
+            .pr_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w_0().flex().child(title))
             .child(
                 div()
                     .flex()

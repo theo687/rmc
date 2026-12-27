@@ -166,6 +166,7 @@ impl AppView {
     ) {
         let was_active = self.open.active() == Some(room_id.as_str());
         self.open.close(&room_id);
+        self.close_room_settings();
         // Der zuvor genutzte Raum rückt nach; Eingaben und Liste passen dazu.
         if was_active {
             self.cancel_edit(window, cx);

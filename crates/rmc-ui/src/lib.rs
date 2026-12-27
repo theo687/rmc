@@ -10,6 +10,7 @@ mod format;
 mod login;
 mod message_body;
 mod notify;
+mod room_settings;
 mod rooms;
 mod search;
 mod settings;
