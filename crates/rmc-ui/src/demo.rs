@@ -320,6 +320,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
         Command::SendFile { .. }
         | Command::CloseRoom { .. }
         | Command::PaginateBack { .. }
+        | Command::Search { .. }
         | Command::Shutdown => Vec::new(),
     }
 }

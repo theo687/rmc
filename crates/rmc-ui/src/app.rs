@@ -228,6 +228,8 @@ impl AppView {
             CoreEvent::AttachmentSaved { path, .. } => {
                 self.notice = Some(format!("Gespeichert: {}", path.display()).into());
             }
+            // Noch ohne Darstellung.
+            CoreEvent::Notification(_) | CoreEvent::SearchResults { .. } => {}
         }
         cx.notify();
     }
