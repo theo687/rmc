@@ -173,6 +173,7 @@ mod tests {
                 sender_id: sender.into(),
                 sender_name: sender.into(),
                 body: "x".into(),
+                formatted: None,
                 timestamp_ms,
                 is_own: false,
                 edited: false,

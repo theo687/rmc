@@ -98,6 +98,16 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
+const FORMATTED: &str = "<h3>Stand zum Release</h3>\
+    <p><strong>Fett</strong>, <em>kursiv</em>, <u>unterstrichen</u>, <del>gestrichen</del>, \
+    <code>inline_code()</code> und ein <a href=\"https://matrix.org\">Link</a>.</p>\
+    <ul><li>erster Punkt</li><li>zweiter Punkt<ol><li>verschachtelt</li></ol></li></ul>\
+    <blockquote><p>Ein Zitat</p></blockquote>\
+    <pre><code class=\"language-rust\">fn main() {\n    println!(\"Hallo\");\n}\n</code></pre>\
+    <table><thead><tr><th>Ziel</th><th>Status</th></tr></thead>\
+    <tbody><tr><td>Windows</td><td>ok</td></tr></tbody></table>\
+    <p><span data-mx-spoiler=\"Ende\">Der Gärtner war es.</span> 👍</p>";
+
 fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
     let (sender_id, sender_name, is_own) = match (index / 3) % 3 {
         0 => ("@anna:demo", "Anna", false),
@@ -114,6 +124,8 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
                 index + 1,
                 BODIES[(index * 7 + index / 5) % BODIES.len()]
             ),
+            // Die letzte Nachricht zeigt, was an Formatierung möglich ist.
+            formatted: (index + 1 == count).then(|| FORMATTED.into()),
             timestamp_ms: now - (count - index) as u64 * 60_000,
             is_own,
             edited: index % 37 == 5,
@@ -194,6 +206,7 @@ fn conversation(room: &str, now: u64) -> Vec<TimelineItem> {
                 sender_id: sender_id.into(),
                 sender_name: sender_name.into(),
                 body: body.into(),
+                formatted: None,
                 timestamp_ms: at(minutes),
                 is_own,
                 edited: index == 7,
@@ -385,6 +398,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 kind: TimelineKind::Message(Message {
                     sender_id: "@du:demo".into(),
                     sender_name: "Du".into(),
+                    formatted: rmc_core::markdown_html(&body),
                     body,
                     timestamp_ms: now_ms(),
                     is_own: true,
@@ -435,6 +449,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             key: Secret("DEMO 1234 5678 9abc".into()),
         }],
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
+            message.formatted = rmc_core::markdown_html(&body);
             message.body = body;
             message.edited = true;
         }),

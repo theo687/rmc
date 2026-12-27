@@ -1,7 +1,6 @@
 //! Chatansicht: Kopfzeile, virtualisierte Timeline und Eingabefeld.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -14,7 +13,7 @@ use rmc_core::{AttachmentKind, Message, RoomSummary, SendState, TimelineItem, Ti
 use crate::attachments::is_only_file_name;
 use crate::{
     app::{AppView, ReplyTarget},
-    format,
+    format, message_body,
     theme::{HEADER_HEIGHT, TEXT_BODY, TEXT_CAPTION, TEXT_LABEL, TEXT_SMALL, tone},
     widgets::{Shape, avatar, group_label, icon_button, placeholder, unread_badge},
 };
@@ -530,7 +529,7 @@ impl AppView {
             .map(|attachment| self.render_attachment(&item.key, attachment, cx));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let hover = theme.accent.opacity(0.55);
+        let hover = theme.accent.opacity(0.4);
         let key = SharedString::from(item.key.clone());
 
         let header = (!continuation).then(|| {
@@ -646,12 +645,7 @@ impl AppView {
                     .min_w_0()
                     .children(header)
                     .children(quote)
-                    // Reiner Text: fremde Inhalte lösen weder Markdown noch Nachladen aus.
-                    .children(
-                        show_body.then(|| {
-                            SelectableText::new(key, message.body.clone()).in_paint_order()
-                        }),
-                    )
+                    .children(show_body.then(|| message_body::render(&key, message, cx)))
                     .children(attachment)
                     .children(status)
                     .children(reactions),

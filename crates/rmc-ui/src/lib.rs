@@ -6,6 +6,7 @@ mod crypto;
 pub mod demo;
 mod format;
 mod login;
+mod message_body;
 mod notify;
 mod rooms;
 mod search;
