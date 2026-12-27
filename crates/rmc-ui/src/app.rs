@@ -169,6 +169,10 @@ impl AppView {
             }
             CoreEvent::Verification(state) => self.crypto.verification = Some(state),
             CoreEvent::RecoveryKey { key } => self.crypto.recovery_key = Some(key.0),
+            // Noch ohne Darstellung.
+            CoreEvent::Spaces(_)
+            | CoreEvent::Thumbnail { .. }
+            | CoreEvent::AttachmentSaved { .. } => {}
         }
         cx.notify();
     }
