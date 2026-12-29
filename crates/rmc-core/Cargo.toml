@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+resvg.workspace = true
 # bundled-sqlite: kein System-SQLite nötig (Windows).
 matrix-sdk = { workspace = true, features = ["bundled-sqlite"] }
 matrix-sdk-ui.workspace = true

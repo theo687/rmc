@@ -19,6 +19,7 @@ mod rooms;
 mod search;
 mod spaces;
 mod store;
+mod svg;
 mod timeline;
 mod types;
 

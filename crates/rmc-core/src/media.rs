@@ -20,6 +20,7 @@ use matrix_sdk_ui::timeline::{
 };
 
 use crate::engine::{Events, emit, report};
+use crate::svg;
 use crate::timeline::find_event;
 use crate::{Attachment, AttachmentKind, CoreEvent};
 
@@ -40,6 +41,8 @@ pub(crate) async fn limit_cache(client: &Client, events: &Events) {
 
 /// Kantenlänge der Avatarbilder in Pixeln.
 const AVATAR_SIZE: u32 = 96;
+/// SVG lässt sich beliebig scharf rastern, also auch für skalierte Bildschirme.
+const SVG_SIZE: u32 = 192;
 
 /// Wartezeiten vor weiteren Versuchen, etwa direkt nach dem Start oder wenn ein
 /// fremder Server noch nicht geantwortet hat.
@@ -55,10 +58,17 @@ pub(crate) async fn avatar(client: Client, url: String, events: Events) {
         data = load_avatar(&client, &url).await;
     }
     // Fehlende Bilder sind alltäglich; die Oberfläche zeigt dann Buchstaben.
-    let data = data
-        .ok()
-        .filter(|data| data.len() as u64 <= MAX_PREVIEW)
-        .map(Arc::new);
+    let data = match data.ok().filter(|data| data.len() as u64 <= MAX_PREVIEW) {
+        // Server verkleinern SVG nicht, und die Oberfläche zeigt nur Pixelbilder.
+        Some(data) if svg::is_svg(&data) => {
+            tokio::task::spawn_blocking(move || svg::to_png(&data, SVG_SIZE))
+                .await
+                .ok()
+                .flatten()
+        }
+        data => data,
+    }
+    .map(Arc::new);
     emit(&events, CoreEvent::Avatar { url, data });
 }
 

@@ -7139,6 +7139,7 @@ dependencies = [
  "matrix-sdk-ui",
  "mime_guess",
  "pulldown-cmark",
+ "resvg",
  "serde",
  "serde_json",
  "tokio",
