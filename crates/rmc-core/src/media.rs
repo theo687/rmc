@@ -43,6 +43,8 @@ pub(crate) async fn limit_cache(client: &Client, events: &Events) {
 const AVATAR_SIZE: u32 = 96;
 /// SVG lässt sich beliebig scharf rastern, also auch für skalierte Bildschirme.
 const SVG_SIZE: u32 = 192;
+/// Längere Seite einer SVG-Vorschau im Chat.
+const SVG_PREVIEW_SIZE: u32 = 800;
 
 /// Wartezeiten vor weiteren Versuchen, etwa direkt nach dem Start oder wenn ein
 /// fremder Server noch nicht geantwortet hat.
@@ -61,7 +63,7 @@ pub(crate) async fn avatar(client: Client, url: String, events: Events) {
     let data = match data.ok().filter(|data| data.len() as u64 <= MAX_PREVIEW) {
         // Server verkleinern SVG nicht, und die Oberfläche zeigt nur Pixelbilder.
         Some(data) if svg::is_svg(&data) => {
-            tokio::task::spawn_blocking(move || svg::to_png(&data, SVG_SIZE))
+            tokio::task::spawn_blocking(move || svg::to_square_png(&data, SVG_SIZE))
                 .await
                 .ok()
                 .flatten()
@@ -223,7 +225,14 @@ pub(crate) async fn thumbnail(timeline: &Timeline, key: &str) -> Result<Option<V
         _ => return Ok(None),
     };
     // Die Größenangabe stammt vom Absender.
-    Ok((data.len() as u64 <= MAX_PREVIEW).then_some(data))
+    if data.len() as u64 > MAX_PREVIEW {
+        return Ok(None);
+    }
+    if svg::is_svg(&data) {
+        let png = tokio::task::spawn_blocking(move || svg::to_png(&data, SVG_PREVIEW_SIZE));
+        return Ok(png.await?);
+    }
+    Ok(Some(data))
 }
 
 pub(crate) async fn save(timeline: &Timeline, key: &str, path: &Path) -> Result<()> {
