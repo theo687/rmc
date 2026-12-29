@@ -21,7 +21,7 @@ use crate::timeline::OpenRoom;
 use crate::{
     Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
 };
-use crate::{notify, search};
+use crate::{new_chat, notify, search};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -50,6 +50,8 @@ struct Active {
     watched: Option<AbortHandle>,
     /// Weckt die Beobachtung nach eigenen Änderungen.
     stale: Arc<Stale>,
+    /// Laufende Personensuche.
+    user_search: Option<AbortHandle>,
     /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
     tasks: JoinSet<()>,
 }
@@ -328,6 +330,7 @@ async fn activate(
         notifications,
         watched: None,
         stale: Arc::default(),
+        user_search: None,
         tasks,
     })
 }
@@ -438,6 +441,35 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                     report(&events, "Einladung nicht angenommen", error);
                 }
             });
+        }
+        Command::StartDirect { user_id } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::direct(client, user_id, events.clone()));
+        }
+        Command::CreateRoom(request) => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::create(client, request, events.clone()));
+        }
+        Command::JoinRoom { target } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::join(client, target, events.clone()));
+        }
+        Command::SearchUsers { query } => {
+            if let Some(previous) = session.user_search.take() {
+                previous.abort();
+            }
+            let client = session.client.clone();
+            session.user_search = Some(session.tasks.spawn(new_chat::search_users(
+                client,
+                query,
+                events.clone(),
+            )));
         }
         Command::LeaveRoom { room_id } => {
             let room = known_room(&session.client, &room_id)?;

@@ -908,6 +908,15 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             room_id: Some(room_id),
         } => demo.watch(room_id),
         Command::ChangeRoom { room_id, change } => demo.change_room(room_id, change),
+        Command::StartDirect { .. } | Command::CreateRoom(_) | Command::JoinRoom { .. } => {
+            vec![CoreEvent::NewChatFinished(Err(
+                "Im Demo-Betrieb nicht möglich".into(),
+            ))]
+        }
+        Command::SearchUsers { query } => vec![CoreEvent::UserResults {
+            query,
+            result: Ok(Vec::new()),
+        }],
         Command::WatchRoom { room_id: None }
         | Command::SendFile { .. }
         | Command::CloseRoom { .. }

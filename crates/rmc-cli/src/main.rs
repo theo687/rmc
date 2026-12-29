@@ -30,6 +30,9 @@ Befehle:
   room-name|room-topic <nr> <text>, room-avatar <nr> [pfad]
   notify <nr> all|mentions|mute|default, favourite <nr> on|off
   invite|kick <nr> <matrix-id>, encrypt <nr>
+  dm <matrix-id> | users <suche>  Direktnachricht öffnen, Personen suchen
+  create|create-public <name>     Raum anlegen
+  join <adresse|id|link>          Raum betreten
   spaces                          Spaces anzeigen
   thumb <nr> | save <nr> <pfad>   Vorschau laden, Anhang speichern
   file <pfad>                     Datei senden
@@ -118,6 +121,26 @@ fn main() {
                 "accept-invite" => {
                     room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
                 }
+                "dm" if !rest.is_empty() => Some(Command::StartDirect {
+                    user_id: rest.into(),
+                }),
+                "create" | "create-public" if !rest.is_empty() => {
+                    Some(Command::CreateRoom(rmc_core::NewRoomRequest {
+                        name: rest.into(),
+                        topic: String::new(),
+                        public: verb == "create-public",
+                        encrypted: true,
+                        alias: if verb == "create-public" {
+                            rest.into()
+                        } else {
+                            String::new()
+                        },
+                    }))
+                }
+                "join" if !rest.is_empty() => Some(Command::JoinRoom {
+                    target: rest.into(),
+                }),
+                "users" if !rest.is_empty() => Some(Command::SearchUsers { query: rest.into() }),
                 "watch" => Some(Command::WatchRoom {
                     room_id: room_id(&view, rest),
                 }),
@@ -296,6 +319,8 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::RoomPermissions { delete_others, .. } => {
             println!("* Fremde Nachrichten löschen: {delete_others}");
         }
+        CoreEvent::NewChatFinished(result) => println!("* Neuer Chat: {result:?}"),
+        CoreEvent::UserResults { result, .. } => println!("* Personen: {result:?}"),
         CoreEvent::RoomDetails(details) => println!("* {details:#?}"),
         CoreEvent::RoomMembers { members, .. } => {
             println!("* Mitglieder: {}", members.len());

@@ -9,6 +9,7 @@ pub mod demo;
 mod format;
 mod login;
 mod message_body;
+mod new_chat;
 mod notify;
 mod room_settings;
 mod rooms;
