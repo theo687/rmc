@@ -12,7 +12,9 @@ use gpui_kit::component::{
     message_scroller::MessageScrollerState,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
+use rmc_core::{
+    Command, CoreEvent, RoomSummary, SessionState, Slash, Space, SyncState, parse_slash,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
@@ -25,6 +27,7 @@ use crate::{
     search::MessageSearch,
     settings::ProfileEdit,
     settings::Settings,
+    slash::SlashMenu,
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
     timeline::ENTRY_DURATION,
@@ -111,6 +114,9 @@ pub(crate) struct AppView {
     pub composer: Entity<TextareaState>,
     /// Ob die Senden-Schaltfläche gerade nichts zu senden hätte.
     composer_empty: bool,
+    pub slash: SlashMenu,
+    /// Gerade beigetretener Raum, der sich öffnet, sobald er in der Liste steht.
+    pub pending_open: Option<String>,
     /// Verschlüsselung, zu der der Platzhalter im Eingabefeld gerade passt.
     pub composer_encrypted: Option<bool>,
     /// Hält den Fokus, wenn kein Feld ihn hat, damit Esc ankommt.
@@ -176,8 +182,10 @@ impl AppView {
             }),
             // Auch gesetzter Text (Bearbeiten) zählt, deshalb kein `InputEvent`.
             cx.observe(&composer, |this, composer, cx| {
-                let empty = composer.read(cx).value().trim().is_empty();
-                if empty != this.composer_empty {
+                let value = composer.read(cx).value();
+                let empty = value.trim().is_empty();
+                let typed = this.slash.typed(&value);
+                if typed || empty != this.composer_empty {
                     this.composer_empty = empty;
                     cx.notify();
                 }
@@ -242,6 +250,8 @@ impl AppView {
             message_query,
             composer,
             composer_empty: true,
+            slash: SlashMenu::default(),
+            pending_open: None,
             composer_encrypted: None,
             view_focus: cx.focus_handle(),
             rooms_scroll: UniformListScrollHandle::new(),
@@ -276,6 +286,7 @@ impl AppView {
                     self.filter = RoomFilter::All;
                     self.invite = None;
                     self.joining = None;
+                    self.pending_open = None;
                     self.side_open = false;
                     self.room_menu = false;
                     self.fresh = None;
@@ -355,6 +366,7 @@ impl AppView {
                 // Sonst bliebe „Beitritt läuft…“ nach einem Fehler stehen.
                 self.joining = None;
             }
+            CoreEvent::Joined { room_id } => self.pending_open = Some(room_id),
             CoreEvent::Encryption {
                 device_verified,
                 recovery,
@@ -578,16 +590,49 @@ impl AppView {
             self.cancel_edit(window, cx);
             return;
         }
-        let reply_to = self.reply_to.take().map(|reply| reply.key);
-        (self.send)(Command::SendText {
-            room_id,
-            body,
-            reply_to,
-        });
+        // Ein unbrauchbarer Befehl bleibt zum Verbessern stehen.
+        let slash = match parse_slash(&body) {
+            Ok(slash) => slash,
+            Err(problem) => {
+                self.error = Some(problem.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.error = None;
+        let sends_message = matches!(slash, Slash::Markdown(_) | Slash::Text { .. });
+        // Nur Nachrichten verbrauchen das Antwortziel.
+        let reply_to = if sends_message {
+            self.reply_to.take().map(|reply| reply.key)
+        } else {
+            None
+        };
+        match slash {
+            Slash::Markdown(body) => (self.send)(Command::SendText {
+                room_id,
+                body,
+                reply_to,
+            }),
+            Slash::Text { kind, body } => (self.send)(Command::SendSpecial {
+                room_id,
+                kind,
+                body,
+                reply_to,
+            }),
+            Slash::Room(change) => (self.send)(Command::ChangeRoom { room_id, change }),
+            Slash::Profile(change) => (self.send)(Command::ChangeProfile { change }),
+            Slash::Join(target) => (self.send)(Command::JoinRoom { target }),
+            Slash::Leave => {
+                self.confirm_leave = true;
+                self.focus_view(window, cx);
+            }
+        }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.scroller
-            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        if sends_message {
+            self.scroller
+                .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        }
         cx.notify();
     }
 
