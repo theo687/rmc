@@ -66,6 +66,10 @@ impl OpenRoom {
         let mut tasks = JoinSet::new();
         tasks.spawn(forward(timeline.clone(), room_id.clone(), events.clone()));
         tasks.spawn(watch_permissions(room.clone(), events.clone()));
+        // Der Sync liefert Mitglieder nur sparsam; ohne sie fehlen bei älteren
+        // Nachrichten Name und Profilbild.
+        let members = timeline.clone();
+        tasks.spawn(async move { members.fetch_members().await });
         tasks.spawn(watch_deletions(room, events));
         Ok(Self {
             room_id,

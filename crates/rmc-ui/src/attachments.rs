@@ -102,6 +102,9 @@ pub(crate) fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
             b'P',
             ..,
         ] => Some(ImageFormat::Webp),
+        [b'B', b'M', ..] => Some(ImageFormat::Bmp),
+        [b'I', b'I', 0x2a, 0, ..] | [b'M', b'M', 0, 0x2a, ..] => Some(ImageFormat::Tiff),
+        [0, 0, 1, 0, ..] => Some(ImageFormat::Ico),
         _ => None,
     }
 }

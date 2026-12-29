@@ -35,6 +35,8 @@ use crate::{
 const WINDOW_ICON: &[u8] = include_bytes!("../assets/app-icon.png");
 /// Kennung für Fensterverwaltung und Startmenü.
 const APP_ID: &str = "rust-matrix-client";
+/// Name in Titelleiste und Benachrichtigungen.
+pub(crate) const APP_NAME: &str = "Matrix";
 /// So lange bleibt eine Erfolgsmeldung stehen.
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -90,6 +92,8 @@ pub(crate) struct AppView {
     pub confirm_delete: Option<DeleteTarget>,
     pub thumbnails: Thumbnails,
     pub avatars: Avatars,
+    #[cfg(windows)]
+    title_bar: crate::windows_shell::TitleBar,
     /// Anzeigename und Bild des eigenen Kontos.
     pub profile: (Option<String>, Option<String>),
     /// Kurze Erfolgsmeldung, etwa nach dem Speichern.
@@ -227,6 +231,8 @@ impl AppView {
             confirm_delete: None,
             thumbnails: Thumbnails::default(),
             avatars: Avatars::default(),
+            #[cfg(windows)]
+            title_bar: Default::default(),
             profile: (None, None),
             notice: None,
             open: OpenRooms::default(),
@@ -848,6 +854,8 @@ impl Render for AppView {
             self.render_login(window, cx).into_any_element()
         };
         let c = colors(cx);
+        #[cfg(windows)]
+        self.title_bar.paint(window, c.dark, c.chat, c.text);
         div()
             .size_full()
             .relative()
@@ -891,6 +899,14 @@ pub fn run(
                 .as_deref()
                 .map(Settings::load)
                 .unwrap_or_default();
+            #[cfg(windows)]
+            {
+                cx.set_app_identity(APP_ID, APP_NAME);
+                // Die Demo ohne Einstellungen schreibt nichts auf die Platte.
+                if let Some(data_dir) = settings_path.as_deref().and_then(|path| path.parent()) {
+                    crate::windows_shell::register_icon(APP_ID, data_dir, WINDOW_ICON);
+                }
+            }
             theme::install_fonts(cx);
             theme::apply(settings.theme, settings.is_dark(cx.window_appearance()), cx);
             cx.on_window_closed(|cx, _| {
@@ -910,7 +926,7 @@ pub fn run(
                 window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(720.)), cx)),
                 window_min_size: Some(size(px(720.), px(480.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Matrix".into()),
+                    title: Some(APP_NAME.into()),
                     ..Default::default()
                 }),
                 app_id: Some(APP_ID.into()),
