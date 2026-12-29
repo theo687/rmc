@@ -21,7 +21,7 @@ use crate::timeline::OpenRoom;
 use crate::{
     Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
 };
-use crate::{notify, search};
+use crate::{notify, search, widgets};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -50,6 +50,7 @@ struct Active {
     watched: Option<AbortHandle>,
     /// Weckt die Beobachtung nach eigenen Änderungen.
     stale: Arc<Stale>,
+    widgets: widgets::Sessions,
     /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
     tasks: JoinSet<()>,
 }
@@ -57,6 +58,7 @@ struct Active {
 impl Active {
     async fn stop(mut self) -> Client {
         self.tasks.shutdown().await;
+        self.widgets = widgets::Sessions::default();
         self.open_rooms.clear();
         self.sync.stop().await;
         self.client
@@ -328,6 +330,7 @@ async fn activate(
         notifications,
         watched: None,
         stale: Arc::default(),
+        widgets: widgets::Sessions::default(),
         tasks,
     })
 }
@@ -505,6 +508,46 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 events.clone(),
             ));
         }
+        Command::LoadWidgets { room_id } => {
+            let room = known_room(&session.client, &room_id)?;
+            session.tasks.spawn(widgets::load(room, events.clone()));
+        }
+        Command::AddWidget { room_id, name, url } => {
+            let room = known_room(&session.client, &room_id)?;
+            session
+                .tasks
+                .spawn(widgets::add(room, name, url, events.clone()));
+        }
+        Command::RemoveWidget { room_id, widget_id } => {
+            let room = known_room(&session.client, &room_id)?;
+            session
+                .tasks
+                .spawn(widgets::remove(room, widget_id, events.clone()));
+        }
+        Command::StartWidget {
+            session: id,
+            room_id,
+            widget,
+            dark,
+        } => {
+            let room = known_room(&session.client, &room_id)?;
+            session
+                .widgets
+                .start(id, room, widget, dark, &mut session.tasks, events.clone())?;
+        }
+        Command::WidgetLoaded { session: id } => {
+            session
+                .widgets
+                .loaded(id, &mut session.tasks, events.clone());
+        }
+        Command::WidgetMessage {
+            session: id,
+            message,
+        } => session.widgets.message(id, message),
+        Command::AnswerWidgetCapabilities { session: id, allow } => {
+            session.widgets.answer(id, allow)?;
+        }
+        Command::StopWidget { session: id } => session.widgets.stop(id),
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;
             session.tasks.spawn(crypto::drive(

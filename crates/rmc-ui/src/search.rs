@@ -33,6 +33,7 @@ impl AppView {
             self.side_open = false;
             self.show_settings = false;
             self.close_room_settings();
+            self.close_widgets();
             self.search
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.message_query.update(cx, |input, cx| {
@@ -47,6 +48,7 @@ impl AppView {
     pub(crate) fn open_room_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings = false;
         self.close_room_settings();
+        self.close_widgets();
         self.message_search = Some(MessageSearch {
             query: String::new(),
             room_id: self.open.active().map(str::to_owned),

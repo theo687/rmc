@@ -235,6 +235,12 @@ impl AppView {
                         ),
                     )
                     .child(
+                        icon_button("room-widgets", Glyph::Widgets, px(44.), "Widgets", cx)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_widgets(window, cx)),
+                            ),
+                    )
+                    .child(
                         icon_button("room-menu", Glyph::More, px(44.), "Weitere Aktionen", cx)
                             .aria_expanded(self.room_menu)
                             .on_click(cx.listener(|this, _, window, cx| {

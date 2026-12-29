@@ -325,6 +325,7 @@ glyphs! {
     Trash => "trash",
     Video => "video",
     Warn => "warn",
+    Widgets => "widgets",
 }
 
 /// Eigene Symbole, sonst die der Komponenten.

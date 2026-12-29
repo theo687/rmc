@@ -21,6 +21,7 @@ mod spaces;
 mod store;
 mod timeline;
 mod types;
+mod widgets;
 
 use std::thread;
 
@@ -32,6 +33,7 @@ pub use html::{
 pub use markdown::markdown_html;
 pub use mentions::MentionNames;
 pub use types::*;
+pub use widgets::check_widget_url;
 
 /// Sendeseite zum Kern. Wird der letzte Handle verworfen, beendet sich der Kern.
 #[derive(Clone, Debug)]

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<title>Demo-Widget</title>
+<style>
+  body { margin: 0; display: grid; place-content: center; height: 100vh; text-align: center;
+         font: 16px system-ui; background: #f4f4f2; color: #222; }
+  @media (prefers-color-scheme: dark) { body { background: #1d1d1f; color: #eee; } }
+</style>
+<body>
+<h1>Demo-Widget</h1>
+<p id="state">Warte auf den Client …</p>
+<script>
+  window.addEventListener('message', (event) => {
+    const message = event.data;
+    if (!message || message.api !== 'toWidget' || message.response !== undefined) return;
+    document.getElementById('state').textContent = 'Verbindung zum Client steht.';
+    window.parent.postMessage({ ...message, response: {} }, location.origin);
+  });
+</script>
+</body>
+</html>

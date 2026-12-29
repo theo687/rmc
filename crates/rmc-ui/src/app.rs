@@ -21,6 +21,7 @@ use crate::{
     background::{Backdrop, Background},
     crypto::CryptoState,
     room_settings::RoomSettings,
+    room_widgets::{WidgetMemory, WidgetPanel},
     rooms::RoomFilter,
     search::MessageSearch,
     settings::ProfileEdit,
@@ -127,6 +128,11 @@ pub(crate) struct AppView {
     pub profile_edit: Option<ProfileEdit>,
     /// Einstellungen des offenen Raums; liegen über der Unterhaltung.
     pub room_settings: Option<RoomSettings>,
+    /// Widgets des offenen Raums; liegen über der Unterhaltung.
+    pub widgets: Option<WidgetPanel>,
+    pub widget_memory: WidgetMemory,
+    /// Der Starttest öffnet von selbst ein Widget.
+    widget_demo: bool,
     /// In schmalen Fenstern ausgeklappte Raumliste.
     pub side_open: bool,
     /// Menü in der Kopfzeile des Raums.
@@ -253,6 +259,9 @@ impl AppView {
             show_settings: false,
             profile_edit: None,
             room_settings: None,
+            widgets: None,
+            widget_memory: WidgetMemory::default(),
+            widget_demo: false,
             side_open: false,
             room_menu: false,
             login_incomplete: false,
@@ -284,6 +293,8 @@ impl AppView {
                     self.confirm_delete = None;
                     self.show_settings = false;
                     self.room_settings = None;
+                    self.widgets = None;
+                    self.widget_memory = WidgetMemory::default();
                     self.message_search = None;
                     self.notice = None;
                     self.thumbnails.clear(cx);
@@ -377,6 +388,10 @@ impl AppView {
             CoreEvent::ProfileChanged { change, error } => {
                 self.profile_change_finished(change, error.as_deref(), cx);
             }
+            event @ (CoreEvent::Widgets { .. }
+            | CoreEvent::WidgetReady { .. }
+            | CoreEvent::WidgetMessage { .. }
+            | CoreEvent::WidgetCapabilities { .. }) => self.widget_event(event, cx),
             CoreEvent::Spaces(spaces) => {
                 if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
                     self.space = None;
@@ -423,6 +438,10 @@ impl AppView {
         self.message_search = None;
         self.show_settings = false;
         self.close_room_settings();
+        // Derselbe Raum: das Widget darf weiterlaufen.
+        if self.open.active() != Some(room_id.as_str()) {
+            self.close_widgets();
+        }
         self.side_open = false;
         self.room_menu = false;
         if self.open.active() == Some(room_id.as_str()) {
@@ -540,6 +559,8 @@ impl AppView {
         } else if self.show_settings {
             self.show_settings = false;
             cx.notify();
+        } else if self.widgets.is_some() {
+            self.escape_widgets(window, cx);
         } else if self.room_settings.is_some() {
             self.close_room_settings();
             self.focus_view(window, cx);
@@ -803,6 +824,9 @@ impl AppView {
         if self.show_settings {
             return self.render_settings(window, cx);
         }
+        if let Some(panel) = &self.widgets {
+            return self.render_widgets(panel, window, cx);
+        }
         if let Some(settings) = &self.room_settings {
             return self.render_room_settings(settings, window, cx);
         }
@@ -847,6 +871,11 @@ impl Render for AppView {
         } else {
             self.render_login(window, cx).into_any_element()
         };
+        let dialog = self.dialog(window, cx);
+        // Einstellungen ersetzen die Seite, der Rest läge unter der Webansicht.
+        let covered =
+            self.show_settings || self.side_open || self.error.is_some() || dialog.is_some();
+        self.update_widget_visibility(covered, cx);
         let c = colors(cx);
         div()
             .size_full()
@@ -863,7 +892,7 @@ impl Render for AppView {
             // Ohne Fläche: Klicks sollen den Fokus nicht hierher ziehen.
             .child(div().absolute().size_0().track_focus(&self.view_focus))
             .child(content)
-            .children(self.dialog(window, cx))
+            .children(dialog)
             .children(self.toasts(cx))
     }
 }
@@ -917,6 +946,9 @@ pub fn run(
                 icon: window_icon(),
                 ..Default::default()
             };
+            // Nur im Demo-Betrieb, damit der Starttest die Widget-Brücke prüft.
+            let widget_demo =
+                settings_path.is_none() && std::env::var_os("RMC_DEMO_WIDGET").is_some();
             let window = gpui_kit::open_window(options, cx, {
                 let send = send.clone();
                 move |window, cx| {
@@ -932,6 +964,7 @@ pub fn run(
                         return;
                     }
                 };
+                view.update(cx, |view, _| view.widget_demo = widget_demo);
                 send(Command::RestoreSession);
                 while let Some(event) = events.recv().await {
                     view.update(cx, |view, cx| view.handle_event(event, cx));
@@ -941,6 +974,10 @@ pub fn run(
                             view.follow_accepted_invite(window, cx);
                             view.refresh_room_fields(window, cx);
                             view.refresh_profile_field(window, cx);
+                            if view.widget_demo {
+                                view.run_widget_demo(window, cx);
+                            }
+                            view.attach_widget_page(window, cx);
                         });
                     });
                 }

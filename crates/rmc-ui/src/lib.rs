@@ -11,6 +11,7 @@ mod login;
 mod message_body;
 mod notify;
 mod room_settings;
+mod room_widgets;
 mod rooms;
 mod search;
 mod settings;
@@ -19,6 +20,7 @@ pub mod state;
 mod theme;
 mod themes;
 mod timeline;
+mod webview;
 mod widgets;
 
 pub use app::{CommandSink, run};
