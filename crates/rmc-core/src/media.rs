@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::Client;
@@ -40,24 +41,48 @@ pub(crate) async fn limit_cache(client: &Client, events: &Events) {
 /// Kantenlänge der Avatarbilder in Pixeln.
 const AVATAR_SIZE: u32 = 96;
 
+/// Wartezeiten vor weiteren Versuchen, etwa direkt nach dem Start oder wenn ein
+/// fremder Server noch nicht geantwortet hat.
+const AVATAR_RETRIES: [u64; 2] = [2, 10];
+
 pub(crate) async fn avatar(client: Client, url: String, events: Events) {
-    let request = MediaRequestParameters {
-        source: MediaSource::Plain(url.as_str().into()),
-        format: MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
-            Method::Crop,
-            AVATAR_SIZE.into(),
-            AVATAR_SIZE.into(),
-        )),
-    };
+    let mut data = load_avatar(&client, &url).await;
+    for seconds in AVATAR_RETRIES {
+        if data.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        data = load_avatar(&client, &url).await;
+    }
     // Fehlende Bilder sind alltäglich; die Oberfläche zeigt dann Buchstaben.
-    let data = client
-        .media()
-        .get_media_content(&request, true)
-        .await
+    let data = data
         .ok()
         .filter(|data| data.len() as u64 <= MAX_PREVIEW)
         .map(Arc::new);
     emit(&events, CoreEvent::Avatar { url, data });
+}
+
+/// Die Verkleinerung des Servers, sonst das Original: nicht jedes Bild kann ein
+/// Server verkleinern.
+async fn load_avatar(client: &Client, url: &str) -> matrix_sdk::Result<Vec<u8>> {
+    let request = |format| MediaRequestParameters {
+        source: MediaSource::Plain(url.into()),
+        format,
+    };
+    let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+        Method::Crop,
+        AVATAR_SIZE.into(),
+        AVATAR_SIZE.into(),
+    ));
+    let media = client.media();
+    match media.get_media_content(&request(thumbnail), true).await {
+        Ok(data) => Ok(data),
+        Err(_) => {
+            media
+                .get_media_content(&request(MediaFormat::File), true)
+                .await
+        }
+    }
 }
 
 /// Bildformat am Inhalt; nur was die Oberfläche auch zeigen kann.
