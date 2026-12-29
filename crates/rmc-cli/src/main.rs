@@ -23,7 +23,7 @@ Befehle:
   send <text>                     Nachricht senden
   reply <nr> <text>               auf die Nachricht <nr> antworten
   edit <nr> <text>                eigene Nachricht ändern
-  delete <nr>                     Nachricht für alle löschen
+  delete <nr> [grund]             Nachricht für alle löschen
   react <nr> <emoji>              Reaktion setzen oder zurücknehmen
   accept-invite <nr> | leave <nr> Einladung annehmen, Raum verlassen
   watch [nr]                      Raumeinstellungen beobachten, ohne <nr> beenden
@@ -80,108 +80,115 @@ fn main() {
         let Ok(line) = line else { break };
         let (verb, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
-        let command =
-            match verb {
-                "" => continue,
-                "quit" => break,
-                "login" => login(rest),
-                "restore" => Some(Command::RestoreSession),
-                "logout" => Some(Command::Logout),
-                "edit" | "react" => rest.split_once(' ').and_then(|(number, value)| {
-                    let item = view.timeline.get(number.parse::<usize>().ok()?)?;
-                    let (room_id, key) = (view.open.clone()?, item.key.clone());
-                    Some(if verb == "edit" {
-                        Command::EditText {
-                            room_id,
-                            key,
-                            body: value.into(),
-                        }
-                    } else {
-                        Command::ToggleReaction {
-                            room_id,
-                            key,
-                            reaction: value.into(),
-                        }
-                    })
-                }),
-                "spaces" => {
-                    for space in &view.spaces {
-                        println!(
-                            "{}{}  ({} Räume)",
-                            "  ".repeat(space.level.into()),
-                            space.name,
-                            space.room_ids.len()
-                        );
-                    }
-                    continue;
-                }
-                "accept-invite" => {
-                    room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
-                }
-                "watch" => Some(Command::WatchRoom {
-                    room_id: room_id(&view, rest),
-                }),
-                "room-name" | "room-topic" | "room-avatar" | "notify" | "favourite" | "invite"
-                | "kick" | "encrypt" => change_room(&view, verb, rest),
-                "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
-                "delete" => item_key(&view, rest)
-                    .map(|(room_id, key)| Command::DeleteMessage { room_id, key }),
-                "thumb" => item_key(&view, rest)
-                    .map(|(room_id, key)| Command::FetchThumbnail { room_id, key }),
-                "save" => rest.split_once(' ').and_then(|(number, path)| {
-                    let (room_id, key) = item_key(&view, number)?;
-                    Some(Command::SaveAttachment {
+        let command = match verb {
+            "" => continue,
+            "quit" => break,
+            "login" => login(rest),
+            "restore" => Some(Command::RestoreSession),
+            "logout" => Some(Command::Logout),
+            "edit" | "react" => rest.split_once(' ').and_then(|(number, value)| {
+                let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+                let (room_id, key) = (view.open.clone()?, item.key.clone());
+                Some(if verb == "edit" {
+                    Command::EditText {
                         room_id,
                         key,
-                        path: path.into(),
-                    })
-                }),
-                "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
+                        body: value.into(),
+                    }
+                } else {
+                    Command::ToggleReaction {
+                        room_id,
+                        key,
+                        reaction: value.into(),
+                    }
+                })
+            }),
+            "spaces" => {
+                for space in &view.spaces {
+                    println!(
+                        "{}{}  ({} Räume)",
+                        "  ".repeat(space.level.into()),
+                        space.name,
+                        space.room_ids.len()
+                    );
+                }
+                continue;
+            }
+            "accept-invite" => {
+                room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
+            }
+            "watch" => Some(Command::WatchRoom {
+                room_id: room_id(&view, rest),
+            }),
+            "room-name" | "room-topic" | "room-avatar" | "notify" | "favourite" | "invite"
+            | "kick" | "encrypt" => change_room(&view, verb, rest),
+            "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
+            "delete" => {
+                let (number, reason) = rest.split_once(' ').unwrap_or((rest, ""));
+                let reason = Some(reason.trim().to_owned()).filter(|r| !r.is_empty());
+                item_key(&view, number).map(|(room_id, key)| Command::DeleteMessage {
                     room_id,
-                    path: rest.into(),
-                }),
-                "search" if !rest.is_empty() => Some(Command::Search {
-                    query: rest.into(),
-                    room_id: None,
-                }),
-                "find" if !rest.is_empty() => view.open.clone().map(|room_id| Command::Search {
-                    query: rest.into(),
-                    room_id: Some(room_id),
-                }),
-                "avatar" if !rest.is_empty() => Some(Command::FetchAvatar { url: rest.into() }),
-                "verify" => Some(Command::RequestVerification),
-                "accept" => Some(Command::AcceptVerification),
-                "match" => Some(Command::ConfirmVerification),
-                "cancel" => Some(Command::CancelVerification),
-                "backup" => Some(Command::EnableRecovery),
-                "recover" => std::env::var("RMC_RECOVERY_KEY")
-                    .ok()
-                    .or_else(|| rpassword::prompt_password("Wiederherstellungsschlüssel: ").ok())
-                    .map(|secret| Command::Recover { secret }),
-                "rooms" => {
-                    print_rooms(&view.rooms);
-                    continue;
-                }
-                "show" => {
-                    view.timeline.iter().enumerate().for_each(print_item);
-                    continue;
-                }
-                "open" => open(&core, &mut view, rest),
-                "close" => view.open.take().map(|room_id| {
-                    view.timeline.clear();
-                    Command::CloseRoom { room_id }
-                }),
-                "more" => view
-                    .open
-                    .clone()
-                    .map(|room_id| Command::PaginateBack { room_id, count: 20 }),
-                "send" if !rest.is_empty() => send(&view, rest, None),
-                "reply" => rest.split_once(' ').and_then(|(number, body)| {
-                    let item = view.timeline.get(number.parse::<usize>().ok()?)?;
-                    send(&view, body, Some(item.key.clone()))
-                }),
-                _ => None,
-            };
+                    key,
+                    reason,
+                })
+            }
+            "thumb" => {
+                item_key(&view, rest).map(|(room_id, key)| Command::FetchThumbnail { room_id, key })
+            }
+            "save" => rest.split_once(' ').and_then(|(number, path)| {
+                let (room_id, key) = item_key(&view, number)?;
+                Some(Command::SaveAttachment {
+                    room_id,
+                    key,
+                    path: path.into(),
+                })
+            }),
+            "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
+                room_id,
+                path: rest.into(),
+            }),
+            "search" if !rest.is_empty() => Some(Command::Search {
+                query: rest.into(),
+                room_id: None,
+            }),
+            "find" if !rest.is_empty() => view.open.clone().map(|room_id| Command::Search {
+                query: rest.into(),
+                room_id: Some(room_id),
+            }),
+            "avatar" if !rest.is_empty() => Some(Command::FetchAvatar { url: rest.into() }),
+            "verify" => Some(Command::RequestVerification),
+            "accept" => Some(Command::AcceptVerification),
+            "match" => Some(Command::ConfirmVerification),
+            "cancel" => Some(Command::CancelVerification),
+            "backup" => Some(Command::EnableRecovery),
+            "recover" => std::env::var("RMC_RECOVERY_KEY")
+                .ok()
+                .or_else(|| rpassword::prompt_password("Wiederherstellungsschlüssel: ").ok())
+                .map(|secret| Command::Recover { secret }),
+            "rooms" => {
+                print_rooms(&view.rooms);
+                continue;
+            }
+            "show" => {
+                view.timeline.iter().enumerate().for_each(print_item);
+                continue;
+            }
+            "open" => open(&core, &mut view, rest),
+            "close" => view.open.take().map(|room_id| {
+                view.timeline.clear();
+                Command::CloseRoom { room_id }
+            }),
+            "more" => view
+                .open
+                .clone()
+                .map(|room_id| Command::PaginateBack { room_id, count: 20 }),
+            "send" if !rest.is_empty() => send(&view, rest, None),
+            "reply" => rest.split_once(' ').and_then(|(number, body)| {
+                let item = view.timeline.get(number.parse::<usize>().ok()?)?;
+                send(&view, body, Some(item.key.clone()))
+            }),
+            _ => None,
+        };
         match command {
             Some(command) => {
                 core.send(command);

@@ -11,7 +11,9 @@ use rmc_core::{
 use crate::attachments::is_only_file_name;
 use crate::{
     app::{AppView, DeleteTarget, ReplyTarget},
-    format, message_body,
+    format,
+    login::form_field,
+    message_body,
     theme::{
         Colors, EMOJI_WEIGHT, Glyph, HEADER_HEIGHT, RADIUS, RADIUS_JOINT, RADIUS_LARGE, TEXT_BODY,
         TEXT_CAPTION, TEXT_HEAD, TEXT_SMALL, TypeScale as _, colors, tone,
@@ -936,6 +938,12 @@ impl AppView {
                             unsent: !sent,
                         });
                         this.focus_view(window, cx);
+                        this.delete_reason.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            if sent {
+                                input.focus(window, cx);
+                            }
+                        });
                     },
                 )),
             );
@@ -966,7 +974,7 @@ impl AppView {
     }
 
     /// Rückfrage vor dem Löschen: rückgängig machen lässt es sich nicht.
-    pub(crate) fn delete_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn delete_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let target = self.confirm_delete.as_ref()?;
         let (title, text, action) = if target.unsent {
             (
@@ -987,14 +995,22 @@ impl AppView {
                 "Löschen",
             )
         };
-        let (room_id, key) = (target.room_id.clone(), target.key.clone());
-        Some(dialog_card(title, text, cx).child(
+        let reason = (!target.unsent).then(|| {
+            form_field(
+                "Grund (optional)",
+                &self.delete_reason,
+                false,
+                false,
+                false,
+                window,
+                cx,
+            )
+        });
+        Some(dialog_card(title, text, cx).children(reason).child(
             dialog_actions(
                 [
                     pill("delete-confirm", action, Look::Danger, DIALOG_BUTTON, cx).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.delete_message(room_id.clone(), key.clone(), window, cx);
-                        }),
+                        cx.listener(|this, _, window, cx| this.delete_message(window, cx)),
                     ),
                     pill("delete-cancel", "Abbrechen", Look::Quiet, DIALOG_BUTTON, cx).on_click(
                         cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx)),

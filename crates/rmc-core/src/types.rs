@@ -62,6 +62,8 @@ pub enum Command {
     DeleteMessage {
         room_id: String,
         key: String,
+        /// Sichtbar für alle im Raum.
+        reason: Option<String>,
     },
     /// Eigene Reaktion setzen oder, falls vorhanden, zurücknehmen.
     ToggleReaction {
@@ -173,11 +175,11 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
-            Self::DeleteMessage { room_id, key } => f
+            Self::DeleteMessage { room_id, key, .. } => f
                 .debug_struct("DeleteMessage")
                 .field("room_id", room_id)
                 .field("key", key)
-                .finish(),
+                .finish_non_exhaustive(),
             Self::ToggleReaction { room_id, key, .. } => f
                 .debug_struct("ToggleReaction")
                 .field("room_id", room_id)

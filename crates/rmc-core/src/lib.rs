@@ -31,6 +31,7 @@ pub use html::{
 };
 pub use markdown::markdown_html;
 pub use mentions::MentionNames;
+pub use timeline::redacted_text;
 pub use types::*;
 
 /// Sendeseite zum Kern. Wird der letzte Handle verworfen, beendet sich der Kern.

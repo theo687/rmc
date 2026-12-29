@@ -181,12 +181,12 @@ impl OpenRoom {
     }
 
     /// Löscht eine Nachricht für alle; eine nicht gesendete wird verworfen.
-    pub(crate) async fn delete_message(&self, key: &str) -> Result<()> {
+    pub(crate) async fn delete_message(&self, key: &str, reason: Option<&str>) -> Result<()> {
         let event = self.event(key).await?;
         if !event.is_own() && !can_delete_others(self.timeline.room()).await {
             bail!("In diesem Raum darfst du nur eigene Nachrichten löschen");
         }
-        self.timeline.redact(&event.identifier(), None).await?;
+        self.timeline.redact(&event.identifier(), reason).await?;
         Ok(())
     }
 
@@ -430,6 +430,14 @@ fn notice(text: impl Into<String>) -> TimelineKind {
     TimelineKind::Notice { text: text.into() }
 }
 
+/// Platzhalter einer gelöschten Nachricht, mit dem Grund, falls einer angegeben ist.
+pub fn redacted_text(reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) => format!("Nachricht gelöscht: {reason}"),
+        None => "Nachricht gelöscht".into(),
+    }
+}
+
 /// Von den Zustandsereignissen erscheinen nur Änderungen der Mitgliedschaft;
 /// Raumeinstellungen und Profiländerungen würden den Verlauf zudecken.
 fn is_shown(event: &AnySyncTimelineEvent, rules: &RoomVersionRules) -> bool {
@@ -482,7 +490,7 @@ fn convert_event(
     };
     let (body, edited) = match &content.kind {
         MsgLikeKind::Message(message) => (message_text(message.msgtype()), message.is_edited()),
-        MsgLikeKind::Redacted => return notice("Nachricht gelöscht"),
+        MsgLikeKind::Redacted => return notice(redacted_text(event.redaction_reason())),
         MsgLikeKind::UnableToDecrypt(_) => {
             return notice(format!(
                 "Nachricht von {sender_name} kann nicht entschlüsselt werden"
