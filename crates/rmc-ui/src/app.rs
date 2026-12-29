@@ -28,6 +28,7 @@ use crate::{
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
     timeline::ENTRY_DURATION,
+    viewer::{Lightbox, Upload},
     widgets::{glyph, icon_button, overlay, panel, panel_corners},
 };
 
@@ -89,6 +90,10 @@ pub(crate) struct AppView {
     /// Nachricht, deren Löschen noch bestätigt werden muss.
     pub confirm_delete: Option<DeleteTarget>,
     pub thumbnails: Thumbnails,
+    /// Groß geöffnetes Bild.
+    pub lightbox: Option<Lightbox>,
+    /// Ausgewählte Dateien, die noch nicht gesendet sind.
+    pub upload: Option<Upload>,
     pub avatars: Avatars,
     /// Anzeigename und Bild des eigenen Kontos.
     pub profile: (Option<String>, Option<String>),
@@ -226,6 +231,8 @@ impl AppView {
             confirm_logout: false,
             confirm_delete: None,
             thumbnails: Thumbnails::default(),
+            lightbox: None,
+            upload: None,
             avatars: Avatars::default(),
             profile: (None, None),
             notice: None,
@@ -286,6 +293,8 @@ impl AppView {
                     self.room_settings = None;
                     self.message_search = None;
                     self.notice = None;
+                    self.close_lightbox(cx);
+                    self.cancel_upload(cx);
                     self.thumbnails.clear(cx);
                     self.avatars.clear(cx);
                     self.profile = (None, None);
@@ -386,6 +395,7 @@ impl AppView {
             CoreEvent::Thumbnail { room_id, key, data } => {
                 self.thumbnails.fill(&room_id, &key, data);
             }
+            CoreEvent::Image { room_id, key, data } => self.image_loaded(&room_id, &key, data),
             CoreEvent::AttachmentSaved { path, .. } => {
                 self.show_notice(format!("Gespeichert: {}", path.display()).into(), cx);
             }
@@ -422,6 +432,11 @@ impl AppView {
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.message_search = None;
         self.show_settings = false;
+        // Etwa nach einem Klick auf eine Benachrichtigung.
+        if self.open.active() != Some(room_id.as_str()) {
+            self.close_lightbox(cx);
+            self.cancel_upload(cx);
+        }
         self.close_room_settings();
         self.side_open = false;
         self.room_menu = false;
@@ -532,6 +547,12 @@ impl AppView {
             // Verifizierung und Wiederherstellungsschlüssel brauchen eine Antwort.
         } else if dialog {
             self.dismiss_dialog(window, cx);
+        } else if self.upload.is_some() {
+            self.cancel_upload(cx);
+            self.focus_view(window, cx);
+        } else if self.lightbox.is_some() {
+            self.close_lightbox(cx);
+            cx.notify();
         } else if self.room_menu || self.picking.is_some() || self.side_open {
             self.room_menu = false;
             self.picking = None;
@@ -863,6 +884,7 @@ impl Render for AppView {
             // Ohne Fläche: Klicks sollen den Fokus nicht hierher ziehen.
             .child(div().absolute().size_0().track_focus(&self.view_focus))
             .child(content)
+            .children(self.media_overlay(cx))
             .children(self.dialog(window, cx))
             .children(self.toasts(cx))
     }

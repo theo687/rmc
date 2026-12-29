@@ -139,6 +139,8 @@ fn main() {
                 "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
                     room_id,
                     path: rest.into(),
+                    caption: None,
+                    reply_to: None,
                 }),
                 "search" if !rest.is_empty() => Some(Command::Search {
                     query: rest.into(),
@@ -326,6 +328,10 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::Thumbnail { data, .. } => match data {
             Some(data) => println!("* Vorschau: {} Bytes", data.len()),
             None => println!("* Keine Vorschau"),
+        },
+        CoreEvent::Image { data, .. } => match data {
+            Some(data) => println!("* Bild: {} Bytes", data.len()),
+            None => println!("* Bild nicht geladen"),
         },
         CoreEvent::AttachmentSaved { path, .. } => println!("* Gespeichert: {}", path.display()),
         CoreEvent::Notification(n) => println!(

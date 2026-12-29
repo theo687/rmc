@@ -418,7 +418,9 @@ impl AppView {
                     .gap_0p5()
                     .child(
                         icon_button("attach", Glyph::Plus, px(40.), "Datei oder Bild senden", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -772,10 +774,26 @@ impl AppView {
                     .bg(rgba(0x0C0E12C7))
                     .child(message_meta(message, white(), c).text_color(white()))
             });
+            // Videos lassen sich nicht abspielen, nur speichern.
+            let enlarge = (attachment.kind == AttachmentKind::Image).then(|| {
+                let (key, name) = (key.to_owned(), attachment.filename.clone());
+                div()
+                    .id(SharedString::from(format!("enlarge-{key}")))
+                    .role(Role::Button)
+                    .aria_label("Bild groß anzeigen")
+                    .tab_index(0)
+                    .absolute()
+                    .inset_0()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_lightbox(key.clone(), name.clone(), window, cx);
+                    }))
+            });
             return self
                 .render_picture(key, attachment, c)
                 .relative()
-                .children(time);
+                .children(time)
+                .children(enlarge);
         }
         let meta = own_or(message.is_own, c.meta_out, c.muted);
         // Steht Text darunter, trägt er schon Zeit und Zustand.

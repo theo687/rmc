@@ -50,6 +50,10 @@ impl Thumbnails {
         }
     }
 
+    pub fn image(&self, room_id: &str, key: &str) -> Option<Arc<Image>> {
+        self.get(room_id, key).and_then(|t| t.image.clone())
+    }
+
     pub fn fill(&mut self, room_id: &str, key: &str, data: Option<Arc<Vec<u8>>>) {
         let entry = self
             .entries
@@ -71,14 +75,19 @@ impl Thumbnails {
     }
 }
 
-/// Der Kern stellt dem Text `[Bild]`, `[Datei]` usw. voran. Ohne eigene
-/// Bildunterschrift steht darin nur der Dateiname, den der Anhang schon zeigt.
-pub(crate) fn is_only_file_name(body: &str, attachment: &Attachment) -> bool {
-    let body = ["[Bild] ", "[Datei] ", "[Audio] ", "[Video] "]
+/// Der Kern stellt dem Text `[Bild]`, `[Datei]` usw. voran; unter dem Anhang
+/// selbst steht er ohne.
+pub(crate) fn without_kind(body: &str) -> &str {
+    ["[Bild] ", "[Datei] ", "[Audio] ", "[Video] "]
         .iter()
         .find_map(|prefix| body.strip_prefix(prefix))
-        .unwrap_or(body);
-    body == attachment.filename
+        .unwrap_or(body)
+}
+
+/// Ohne eigene Bildunterschrift steht im Text nur der Dateiname, den der Anhang
+/// schon zeigt.
+pub(crate) fn is_only_file_name(body: &str, attachment: &Attachment) -> bool {
+    without_kind(body) == attachment.filename
 }
 
 /// Erkennt das Format am Inhalt. SVG wird bewusst nicht dargestellt.
@@ -118,7 +127,7 @@ fn preview_size(width: Option<u32>, height: Option<u32>) -> (f32, f32) {
     }
 }
 
-fn file_size(bytes: u64) -> String {
+pub(crate) fn file_size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
         1_000..1_000_000 => format!("{:.0} kB", bytes as f64 / 1e3),
@@ -270,7 +279,7 @@ impl AppView {
         .detach();
     }
 
-    pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room_id) = self.open.active().map(str::to_owned) else {
             return;
         };
@@ -278,19 +287,12 @@ impl AppView {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Senden".into()),
+            prompt: Some("Auswählen".into()),
         });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = choice.await;
-            let _ = view.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => {
-                    for path in paths {
-                        (this.send)(Command::SendFile {
-                            room_id: room_id.clone(),
-                            path,
-                        });
-                    }
-                }
+            let _ = view.update_in(cx, |this, window, cx| match result {
+                Ok(Ok(Some(paths))) => this.preview_upload(room_id, paths, window, cx),
                 Ok(Err(error)) => {
                     this.error = Some(format!("Dateidialog: {error}").into());
                     cx.notify();

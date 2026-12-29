@@ -112,10 +112,31 @@ impl OpenRoom {
         });
     }
 
-    pub(crate) fn send_file(&self, path: PathBuf, events: Events) {
+    pub(crate) fn fetch_image(&self, key: String, events: Events) {
+        let timeline = self.timeline.clone();
+        let room_id = self.room_id.to_string();
+        self.spawn(async move {
+            let data = match media::original(&timeline, &key).await {
+                Ok(data) => Some(Arc::new(data)),
+                Err(error) => {
+                    report(&events, "Bild nicht geladen", format!("{error:#}"));
+                    None
+                }
+            };
+            emit(&events, CoreEvent::Image { room_id, key, data });
+        });
+    }
+
+    pub(crate) fn send_file(
+        &self,
+        path: PathBuf,
+        caption: Option<String>,
+        reply_to: Option<String>,
+        events: Events,
+    ) {
         let timeline = self.timeline.clone();
         self.spawn(async move {
-            if let Err(error) = media::send_file(&timeline, path).await {
+            if let Err(error) = media::send_file(&timeline, path, caption, reply_to).await {
                 report(&events, "Datei nicht gesendet", format!("{error:#}"));
             }
         });

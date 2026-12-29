@@ -19,6 +19,7 @@ pub mod state;
 mod theme;
 mod themes;
 mod timeline;
+mod viewer;
 mod widgets;
 
 pub use app::{CommandSink, run};

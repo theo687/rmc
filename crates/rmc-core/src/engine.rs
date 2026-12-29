@@ -460,8 +460,16 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
         Command::SaveAttachment { room_id, key, path } => {
             open_room(session, &room_id)?.save_attachment(key, path, events.clone());
         }
-        Command::SendFile { room_id, path } => {
-            open_room(session, &room_id)?.send_file(path, events.clone());
+        Command::SendFile {
+            room_id,
+            path,
+            caption,
+            reply_to,
+        } => {
+            open_room(session, &room_id)?.send_file(path, caption, reply_to, events.clone());
+        }
+        Command::FetchImage { room_id, key } => {
+            open_room(session, &room_id)?.fetch_image(key, events.clone());
         }
         Command::Search { query, room_id } => {
             let client = session.client.clone();
