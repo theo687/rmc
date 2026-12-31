@@ -15,6 +15,14 @@ Unter Linux braucht der Build zusätzlich Systempakete (Ubuntu 24.04):
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev
 ```
 
+## Fertige Programme
+
+Build-Läufe und Releases liefern die Programme einzeln, ohne Archiv: `rmc-desktop-…` ist die App, `rmc-cli-…` das Kommandozeilenwerkzeug. Unter Linux nach dem Herunterladen einmal ausführbar machen:
+
+```sh
+chmod +x rmc-desktop-linux-x86_64
+```
+
 ## Release erstellen
 
 Das Release baut nichts neu, sondern übernimmt die Programme aus dem Build-Lauf nach dem Merge auf `main`.
