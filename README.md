@@ -15,6 +15,16 @@ Unter Linux braucht der Build zusätzlich Systempakete (Ubuntu 24.04):
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev
 ```
 
+## Widgets
+
+Der Knopf „Widgets“ in der Kopfzeile eines Raums listet die Widgets des Raums
+(wie in Element). Wer Raumdaten ändern darf, kann dort welche hinzufügen und
+entfernen. Adressen müssen mit `https://` beginnen.
+
+Eingebettet im Fenster laufen Widgets nur unter Windows (WebView2, bei
+Windows 11 schon dabei). Unter Linux öffnet der Client sie im Browser, dort ohne
+Verbindung zum Raum. Noch nicht unterstützt: Sticker-Auswahl und Element Call.
+
 ## Fertige Programme
 
 Build-Läufe und Releases liefern die Programme einzeln, ohne Archiv: `rmc-desktop-…` ist die App, `rmc-cli-…` das Kommandozeilenwerkzeug. Unter Linux nach dem Herunterladen einmal ausführbar machen:

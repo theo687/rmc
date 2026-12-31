@@ -8,11 +8,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::webview::DEMO_URL;
 use rmc_core::{
     Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Member, MemberRole,
     MentionNames, Message, NotificationMode, ProfileChange, Reaction, RecoveryState, ReplyPreview,
-    RoomChange, RoomDetails, RoomRights, RoomSummary, SearchHit, Secret, SendState, SessionState,
-    Space, SyncState, TextKind, TimelineItem, TimelineKind, VerificationState,
+    RoomChange, RoomDetails, RoomRights, RoomSummary, RoomWidget, SearchHit, Secret, SendState,
+    SessionState, Space, SyncState, TextKind, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -717,6 +718,26 @@ impl Demo {
     }
 }
 
+fn demo_widgets(room_id: String) -> CoreEvent {
+    let widget = |id: &str, name: &str, url: &str| RoomWidget {
+        id: id.into(),
+        name: name.into(),
+        kind: "m.custom".into(),
+        url: url.into(),
+        added_by: "@anna:demo".into(),
+        wait_for_load: true,
+    };
+    CoreEvent::Widgets {
+        room_id,
+        widgets: vec![
+            widget("demo", "Demo-Widget", DEMO_URL),
+            widget("pad", "Notizblock", "https://pad.example.org/p/raum"),
+        ],
+        can_manage: true,
+        error: None,
+    }
+}
+
 fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
     let login = |device_verified, recovery| {
         vec![
@@ -955,6 +976,32 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             room_id: Some(room_id),
         } => demo.watch(room_id),
         Command::ChangeRoom { room_id, change } => demo.change_room(room_id, change),
+        Command::LoadWidgets { room_id } => vec![demo_widgets(room_id)],
+        Command::AddWidget { room_id, .. } | Command::RemoveWidget { room_id, .. } => {
+            vec![demo_widgets(room_id)]
+        }
+        Command::StartWidget {
+            session, widget, ..
+        } => vec![CoreEvent::WidgetReady {
+            session,
+            url: widget.url,
+        }],
+        Command::WidgetLoaded { session } => vec![CoreEvent::WidgetCapabilities {
+            session,
+            items: vec!["Nachrichten dieses Raums lesen (m.room.message)".into()],
+        }, CoreEvent::WidgetMessage {
+            session,
+            message: r#"{"api":"toWidget","widgetId":"demo","requestId":"demo-1","action":"capabilities","data":{}}"#
+                .into(),
+        }],
+        Command::WidgetMessage { message, .. } => {
+            // Darauf prüft der Starttest: Die Seite hat geantwortet.
+            if message.contains("demo-1") {
+                eprintln!("widget-bridge-ok");
+            }
+            Vec::new()
+        }
+        Command::AnswerWidgetCapabilities { .. } | Command::StopWidget { .. } => Vec::new(),
         Command::WatchRoom { room_id: None }
         | Command::SendFile { .. }
         | Command::CloseRoom { .. }

@@ -147,6 +147,7 @@ impl AppView {
         };
         self.room_menu = false;
         self.message_search = None;
+        self.close_widgets();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name des Raums"));
         let topic = cx.new(|cx| {
             TextareaState::new(window, cx)

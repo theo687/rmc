@@ -23,6 +23,7 @@ mod store;
 mod svg;
 mod timeline;
 mod types;
+mod widgets;
 
 use std::thread;
 
@@ -35,6 +36,7 @@ pub use markdown::markdown_html;
 pub use mentions::MentionNames;
 pub use slash::{SLASH_COMMANDS, Slash, SlashCommand, parse_slash, slash_suggestions};
 pub use types::*;
+pub use widgets::check_widget_url;
 
 /// Sendeseite zum Kern. Wird der letzte Handle verworfen, beendet sich der Kern.
 #[derive(Clone, Debug)]

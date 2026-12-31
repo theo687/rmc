@@ -97,11 +97,41 @@ jobs:
           Stop-Process -Id $app.Id
           if (-not $hasWindow) { throw "rmc-desktop läuft, hat aber kein Fenster geöffnet" }
 
+      # Öffnet im Demo-Betrieb ein Widget in WebView2 und wartet auf die Antwort
+      # der Seite über die Widget-Brücke.
+      - name: Widget-Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RMC_DEMO_WIDGET: "1"
+        run: |
+          $app = Start-Process -FilePath dist\rmc-desktop-${{ matrix.name }}.exe -ArgumentList "--demo" -PassThru `
+            -RedirectStandardError smoke\widget-stderr.txt -RedirectStandardOutput smoke\widget-stdout.txt
+          Start-Sleep -Seconds 30
+          $app.Refresh()
+          $log = Get-Content smoke\widget-stderr.txt -Raw
+          "$log"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $img.Save("$PWD\smoke\widget.png")
+          if ($app.HasExited) { throw "rmc-desktop hat sich beendet, Exit-Code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id
+          if ($log -notmatch "widget-bridge-ok") { throw "Das Widget hat nicht geantwortet" }
+
       # archive: false lädt genau eine Datei ohne ZIP hoch, deshalb ein Schritt je Datei.
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && !cancelled()
         with:
           path: smoke/starttest-windows.png
+          archive: false
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && !cancelled()
+        with:
+          path: smoke/widget.png
           archive: false
           if-no-files-found: ignore
 
