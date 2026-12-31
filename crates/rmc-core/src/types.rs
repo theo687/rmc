@@ -173,6 +173,8 @@ pub enum Command {
     RequestVerification,
     /// Eine eingehende Anfrage annehmen.
     AcceptVerification,
+    /// Den Emoji-Vergleich nach `AcceptVerification` selbst starten.
+    CompareEmojis,
     /// Die Emojis stimmen überein.
     ConfirmVerification,
     /// Verifizierung abbrechen (auch bei abweichenden Emojis).
@@ -320,6 +322,7 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
+            Self::CompareEmojis => f.write_str("CompareEmojis"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
             Self::CancelVerification => f.write_str("CancelVerification"),
             Self::Recover { .. } => f.write_str("Recover"),
@@ -484,6 +487,9 @@ pub enum VerificationState {
         /// `true`: ein anderes Gerät fragt an, `AcceptVerification` erwartet.
         incoming: bool,
     },
+    /// Die eingehende Anfrage ist angenommen. Den Emoji-Vergleich startet das
+    /// andere Gerät oder `CompareEmojis`.
+    Accepted,
     /// Vergleichen, dann `ConfirmVerification` oder `CancelVerification`.
     Emojis(Vec<Emoji>),
     Done,
