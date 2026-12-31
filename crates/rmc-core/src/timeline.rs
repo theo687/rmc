@@ -9,7 +9,8 @@ use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::message::{
-    MessageType, Relation, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+    EmoteMessageEventContent, MessageType, Relation, RoomMessageEventContent,
+    RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::events::{AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent};
 use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
@@ -32,8 +33,8 @@ use crate::markdown;
 use crate::media;
 use crate::mentions::{self, Directory};
 use crate::{
-    CoreEvent, ListDiff, MentionNames, Message, Reaction, ReplyPreview, SendState, TimelineItem,
-    TimelineKind,
+    CoreEvent, ListDiff, MentionNames, Message, Reaction, ReplyPreview, SendState, TextKind,
+    TimelineItem, TimelineKind,
 };
 
 pub(crate) struct OpenRoom {
@@ -66,6 +67,10 @@ impl OpenRoom {
         let mut tasks = JoinSet::new();
         tasks.spawn(forward(timeline.clone(), room_id.clone(), events.clone()));
         tasks.spawn(watch_permissions(room.clone(), events.clone()));
+        // Der Sync liefert Mitglieder nur sparsam; ohne sie fehlen bei älteren
+        // Nachrichten Name und Profilbild.
+        let members = timeline.clone();
+        tasks.spawn(async move { members.fetch_members().await });
         tasks.spawn(watch_deletions(room, events));
         Ok(Self {
             room_id,
@@ -112,10 +117,31 @@ impl OpenRoom {
         });
     }
 
-    pub(crate) fn send_file(&self, path: PathBuf, events: Events) {
+    pub(crate) fn fetch_image(&self, key: String, events: Events) {
+        let timeline = self.timeline.clone();
+        let room_id = self.room_id.to_string();
+        self.spawn(async move {
+            let data = match media::view(&timeline, &key).await {
+                Ok(data) => Some(Arc::new(data)),
+                Err(error) => {
+                    report(&events, "Bild nicht geladen", format!("{error:#}"));
+                    None
+                }
+            };
+            emit(&events, CoreEvent::Image { room_id, key, data });
+        });
+    }
+
+    pub(crate) fn send_file(
+        &self,
+        path: PathBuf,
+        caption: Option<String>,
+        reply_to: Option<String>,
+        events: Events,
+    ) {
         let timeline = self.timeline.clone();
         self.spawn(async move {
-            if let Err(error) = media::send_file(&timeline, path).await {
+            if let Err(error) = media::send_file(&timeline, path, caption, reply_to).await {
                 report(&events, "Datei nicht gesendet", format!("{error:#}"));
             }
         });
@@ -149,9 +175,18 @@ impl OpenRoom {
     }
 
     pub(crate) async fn send_text(&self, body: String, reply_to: Option<String>) -> Result<()> {
+        let content = self.content(body).await;
+        self.send_content(content, reply_to).await
+    }
+
+    async fn send_content(
+        &self,
+        content: RoomMessageEventContentWithoutRelation,
+        reply_to: Option<String>,
+    ) -> Result<()> {
         match reply_to {
             None => {
-                let content = RoomMessageEventContent::from(self.content(body).await);
+                let content = RoomMessageEventContent::from(content);
                 self.timeline.send(content.into()).await?;
             }
             Some(key) => {
@@ -161,11 +196,24 @@ impl OpenRoom {
                     .event_id()
                     .map(ToOwned::to_owned)
                     .ok_or_else(|| anyhow!("Die Nachricht ist noch nicht gesendet"))?;
-                let content = self.content(body).await;
                 self.timeline.send_reply(content, event_id).await?;
             }
         }
         Ok(())
+    }
+
+    pub(crate) async fn send_special(
+        &self,
+        kind: TextKind,
+        body: String,
+        reply_to: Option<String>,
+    ) -> Result<()> {
+        let content = match kind {
+            TextKind::Emote => as_emote(self.content(body).await),
+            TextKind::Plain => RoomMessageEventContentWithoutRelation::text_plain(body),
+            TextKind::Spoiler => markdown::spoiler(&body),
+        };
+        self.send_content(content, reply_to).await
     }
 
     pub(crate) async fn edit_text(&self, key: &str, body: String) -> Result<()> {
@@ -173,7 +221,11 @@ impl OpenRoom {
         if !is_editable_text(&event) {
             bail!("Nur eigene Textnachrichten lassen sich bearbeiten");
         }
-        let content = self.content(body).await;
+        let mut content = self.content(body).await;
+        // Aus `/me` soll beim Bearbeiten keine normale Nachricht werden.
+        if is_emote(event.content()) {
+            content = as_emote(content);
+        }
         self.timeline
             .edit(&event.identifier(), EditedContent::RoomMessage(content))
             .await?;
@@ -215,6 +267,24 @@ pub(crate) async fn find_event(timeline: &Timeline, key: &str) -> Result<EventTi
 }
 
 /// `is_editable` gilt auch für Bilder und Umfragen; hier zählt nur Text.
+fn is_emote(content: &TimelineItemContent) -> bool {
+    matches!(content, TimelineItemContent::MsgLike(content) if matches!(
+        &content.kind,
+        MsgLikeKind::Message(message) if matches!(message.msgtype(), MessageType::Emote(_))
+    ))
+}
+
+fn as_emote(
+    mut content: RoomMessageEventContentWithoutRelation,
+) -> RoomMessageEventContentWithoutRelation {
+    if let MessageType::Text(text) = content.msgtype {
+        let mut emote = EmoteMessageEventContent::plain(text.body);
+        emote.formatted = text.formatted;
+        content.msgtype = MessageType::Emote(emote);
+    }
+    content
+}
+
 fn is_editable_text(event: &EventTimelineItem) -> bool {
     event.is_editable()
         && matches!(
@@ -224,6 +294,8 @@ fn is_editable_text(event: &EventTimelineItem) -> bool {
                 MsgLikeKind::Message(message) if matches!(
                     message.msgtype(),
                     MessageType::Text(_) | MessageType::Emote(_) | MessageType::Notice(_)
+                        // Bearbeiten würde den verdeckten Text verlieren.
+                        if message.body() != markdown::SPOILER_BODY
                 )
             )
         )
@@ -537,6 +609,7 @@ fn convert_event(
         timestamp_ms: event.timestamp().get().into(),
         is_own: event.is_own(),
         edited,
+        emote: is_emote(event.content()),
         editable: is_editable_text(event),
         send_state: match event.send_state() {
             Some(EventSendState::NotSentYet { .. }) => SendState::Pending,

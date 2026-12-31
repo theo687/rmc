@@ -120,6 +120,14 @@ fn outcome(change: &RoomChange, error: Option<&str>) -> Result<Option<String>, S
             format!("{id} nicht entfernt"),
             Some(format!("{id} ist entfernt")),
         ),
+        RoomChange::Ban(id) => (
+            format!("{id} nicht gesperrt"),
+            Some(format!("{id} ist gesperrt")),
+        ),
+        RoomChange::Unban(id) => (
+            format!("Sperre für {id} nicht aufgehoben"),
+            Some(format!("Sperre für {id} ist aufgehoben")),
+        ),
         RoomChange::EnableEncryption => (
             "Verschlüsselung nicht eingeschaltet".to_owned(),
             Some("Verschlüsselung ist eingeschaltet".to_owned()),
@@ -139,6 +147,7 @@ impl AppView {
         };
         self.room_menu = false;
         self.message_search = None;
+        self.close_widgets();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name des Raums"));
         let topic = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -936,11 +945,26 @@ impl AppView {
         } else {
             member.name.clone()
         };
-        div()
-            .h(px(56.))
+        let person = (!member.is_own).then(|| member.clone());
+        let who = div()
+            .id(SharedString::from(format!("member-{}", member.user_id)))
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap_3()
+            .when_some(person, |who, member| {
+                who.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_person(
+                            member.user_id.clone(),
+                            member.name.clone(),
+                            member.avatar_url.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+            })
             .child(self.face(
                 member.avatar_url.as_deref(),
                 &member.user_id,
@@ -961,7 +985,13 @@ impl AppView {
                             .text_color(c.muted)
                             .child(member.user_id.clone()),
                     ),
-            )
+            );
+        div()
+            .h(px(56.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(who)
             .children(label.map(|label| {
                 div()
                     .flex_none()

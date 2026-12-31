@@ -28,7 +28,7 @@ use crate::{
 const PREFETCH_ROWS: usize = 10;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 /// Breiter werden Nachrichten auf großen Bildschirmen schlecht lesbar.
-const CONTENT_WIDTH: Pixels = px(880.);
+pub(crate) const CONTENT_WIDTH: Pixels = px(880.);
 const BUBBLE_WIDTH: Pixels = px(540.);
 /// Einblenden einer neuen Nachricht, die einzige Bewegung der Oberfläche.
 pub(crate) const ENTRY_DURATION: Duration = Duration::from_millis(220);
@@ -237,6 +237,12 @@ impl AppView {
                         ),
                     )
                     .child(
+                        icon_button("room-widgets", Glyph::Widgets, px(44.), "Widgets", cx)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_widgets(window, cx)),
+                            ),
+                    )
+                    .child(
                         icon_button("room-menu", Glyph::More, px(44.), "Weitere Aktionen", cx)
                             .aria_expanded(self.room_menu)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -388,6 +394,7 @@ impl AppView {
 
     fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let context = self.composer_context(cx);
+        let commands = self.slash_popup(cx);
         let c = colors(cx);
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let ready = self.can_send();
@@ -420,7 +427,9 @@ impl AppView {
                     .gap_0p5()
                     .child(
                         icon_button("attach", Glyph::Plus, px(40.), "Datei oder Bild senden", cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -447,7 +456,7 @@ impl AppView {
             .pb_4()
             .flex()
             .justify_center()
-            .child(field)
+            .child(self.slash_keys(field, cx).children(commands))
     }
 
     fn render_item(&mut self, ix: usize, direct: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -549,14 +558,20 @@ impl AppView {
             if place.continues {
                 div().flex_none().w(px(32.))
             } else {
-                self.face(
+                let face = self.face(
                     message.sender_avatar.as_deref(),
                     &message.sender_id,
                     &message.sender_name,
                     px(32.),
                     Shape::Person,
                     cx,
-                )
+                );
+                div().flex_none().w(px(32.)).child(person_link(
+                    SharedString::from(format!("face-{}", item.key)),
+                    message,
+                    face,
+                    cx,
+                ))
             }
         });
         let gap = match (place.continues, place.below_reactions) {
@@ -627,14 +642,20 @@ impl AppView {
             .is_some_and(|a| matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video));
         let show_body = attachment.is_none_or(|a| !is_only_file_name(&message.body, a));
         let sender = (!own && !place.continues && !place.direct).then(|| {
-            div()
+            let name = div()
                 .max_w_full()
                 .truncate()
                 .type_scale(TEXT_SMALL)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tone(&message.sender_id, cx).ink)
                 .child(message.sender_name.clone())
-                .when(picture, |name| name.px_2().pt_0p5())
+                .when(picture, |name| name.px_2().pt_0p5());
+            person_link(
+                SharedString::from(format!("name-{}", item.key)),
+                message,
+                name,
+                cx,
+            )
         });
         let quote = message
             .reply_to
@@ -700,6 +721,12 @@ impl AppView {
                 }])
             })
             .children(sender)
+            .children(message.emote.then(|| {
+                div()
+                    .type_scale(TEXT_SMALL)
+                    .text_color(own_or(own, c.meta_out, c.muted))
+                    .child(format!("* {}", message.sender_name))
+            }))
             .children(quote)
             .children(attachment)
             .children(body)
@@ -774,10 +801,26 @@ impl AppView {
                     .bg(rgba(0x0C0E12C7))
                     .child(message_meta(message, white(), c).text_color(white()))
             });
+            // Videos lassen sich nicht abspielen, nur speichern.
+            let enlarge = (attachment.kind == AttachmentKind::Image).then(|| {
+                let (key, name) = (key.to_owned(), attachment.filename.clone());
+                div()
+                    .id(SharedString::from(format!("enlarge-{key}")))
+                    .role(Role::Button)
+                    .aria_label("Bild groß anzeigen")
+                    .tab_index(0)
+                    .absolute()
+                    .inset_0()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_lightbox(key.clone(), name.clone(), window, cx);
+                    }))
+            });
             return self
                 .render_picture(key, attachment, c)
                 .relative()
-                .children(time);
+                .children(time)
+                .children(enlarge);
         }
         let meta = own_or(message.is_own, c.meta_out, c.muted);
         // Steht Text darunter, trägt er schon Zeit und Zustand.
@@ -1083,6 +1126,26 @@ impl AppView {
                 ),
         ))
     }
+}
+
+/// Ein Klick auf Bild oder Name zeigt die Person.
+fn person_link(
+    id: SharedString,
+    message: &Message,
+    child: Div,
+    cx: &mut Context<AppView>,
+) -> Stateful<Div> {
+    let user_id = message.sender_id.clone();
+    let name = message.sender_name.clone();
+    let avatar = message.sender_avatar.clone();
+    div()
+        .id(id)
+        .max_w_full()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.show_person(user_id.clone(), name.clone(), avatar.clone(), window, cx);
+        }))
+        .child(child)
 }
 
 fn own_or(own: bool, mine: Hsla, theirs: Hsla) -> Hsla {

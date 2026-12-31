@@ -51,6 +51,13 @@ pub enum Command {
         /// `TimelineItem::key` der beantworteten Nachricht.
         reply_to: Option<String>,
     },
+    /// Nachricht, die ein `/`-Befehl erzeugt hat.
+    SendSpecial {
+        room_id: String,
+        kind: TextKind,
+        body: String,
+        reply_to: Option<String>,
+    },
     /// Eigene Textnachricht ändern. `key` ist `TimelineItem::key`.
     EditText {
         room_id: String,
@@ -76,6 +83,23 @@ pub enum Command {
     AcceptInvite {
         room_id: String,
     },
+    /// Direktnachricht mit der Person öffnen oder anlegen; Antwort ist
+    /// `CoreEvent::NewChatFinished`.
+    StartDirect {
+        user_id: String,
+    },
+    /// Raum anlegen; Antwort ist `CoreEvent::NewChatFinished`.
+    CreateRoom(NewRoomRequest),
+    /// Raum oder Space über Adresse, ID oder Einladungslink betreten; Antwort
+    /// ist `CoreEvent::NewChatFinished`.
+    JoinRoom {
+        target: String,
+    },
+    /// Personen im Verzeichnis des Servers suchen; Antwort ist
+    /// `CoreEvent::UserResults`. Eine neue Suche bricht die alte ab.
+    SearchUsers {
+        query: String,
+    },
     /// Raum verlassen oder Einladung ablehnen.
     LeaveRoom {
         room_id: String,
@@ -95,6 +119,15 @@ pub enum Command {
     SendFile {
         room_id: String,
         path: PathBuf,
+        /// Untertext, wie bei Textnachrichten als Markdown gedeutet.
+        caption: Option<String>,
+        /// `TimelineItem::key` der beantworteten Nachricht.
+        reply_to: Option<String>,
+    },
+    /// Bild einer Nachricht im Original laden; Antwort ist `CoreEvent::Image`.
+    FetchImage {
+        room_id: String,
+        key: String,
     },
     /// Nachrichten suchen, optional nur in einem Raum. Antwort ist
     /// `CoreEvent::SearchResults`.
@@ -120,6 +153,45 @@ pub enum Command {
     /// folgt bei Erfolg `CoreEvent::Profile`.
     ChangeProfile {
         change: ProfileChange,
+    },
+    /// Widgets eines Raums laden: `CoreEvent::Widgets`.
+    LoadWidgets {
+        room_id: String,
+    },
+    /// Widget für alle im Raum anlegen; danach folgt `CoreEvent::Widgets`.
+    AddWidget {
+        room_id: String,
+        name: String,
+        url: String,
+    },
+    RemoveWidget {
+        room_id: String,
+        widget_id: String,
+    },
+    /// Widget öffnen; Antwort ist `CoreEvent::WidgetReady`. `session` vergibt
+    /// die Oberfläche und nennt sie bei allem Weiteren.
+    StartWidget {
+        session: u64,
+        room_id: String,
+        widget: RoomWidget,
+        dark: bool,
+    },
+    /// Die Seite ist geladen, die Widget-API kann beginnen.
+    WidgetLoaded {
+        session: u64,
+    },
+    /// JSON der Seite an den Kern.
+    WidgetMessage {
+        session: u64,
+        message: String,
+    },
+    /// Antwort auf `CoreEvent::WidgetCapabilities`.
+    AnswerWidgetCapabilities {
+        session: u64,
+        allow: bool,
+    },
+    StopWidget {
+        session: u64,
     },
     /// Die eigenen anderen Geräte um Verifizierung bitten.
     RequestVerification,
@@ -153,6 +225,20 @@ impl fmt::Debug for Command {
                 .finish_non_exhaustive(),
             Self::RestoreSession => f.write_str("RestoreSession"),
             Self::Logout => f.write_str("Logout"),
+            Self::SendSpecial {
+                room_id,
+                kind,
+                reply_to,
+                ..
+            } => f
+                .debug_struct("SendSpecial")
+                .field("room_id", room_id)
+                .field("kind", kind)
+                .field("reply_to", reply_to)
+                .finish_non_exhaustive(),
+            Self::JoinRoom { target } => {
+                f.debug_struct("JoinRoom").field("target", target).finish()
+            }
             Self::OpenRoom { room_id } => f
                 .debug_struct("OpenRoom")
                 .field("room_id", room_id)
@@ -189,6 +275,12 @@ impl fmt::Debug for Command {
                 .debug_struct("AcceptInvite")
                 .field("room_id", room_id)
                 .finish(),
+            Self::StartDirect { user_id } => f
+                .debug_struct("StartDirect")
+                .field("user_id", user_id)
+                .finish(),
+            Self::CreateRoom(_) => f.write_str("CreateRoom"),
+            Self::SearchUsers { .. } => f.write_str("SearchUsers"),
             Self::LeaveRoom { room_id } => f
                 .debug_struct("LeaveRoom")
                 .field("room_id", room_id)
@@ -203,6 +295,11 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
+            Self::FetchImage { room_id, key } => f
+                .debug_struct("FetchImage")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish(),
             Self::SendFile { room_id, .. } => f
                 .debug_struct("SendFile")
                 .field("room_id", room_id)
@@ -221,6 +318,41 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .finish_non_exhaustive(),
             Self::ChangeProfile { .. } => f.write_str("ChangeProfile"),
+            Self::LoadWidgets { room_id } => f
+                .debug_struct("LoadWidgets")
+                .field("room_id", room_id)
+                .finish(),
+            Self::AddWidget { room_id, .. } => f
+                .debug_struct("AddWidget")
+                .field("room_id", room_id)
+                .finish_non_exhaustive(),
+            Self::RemoveWidget { room_id, widget_id } => f
+                .debug_struct("RemoveWidget")
+                .field("room_id", room_id)
+                .field("widget_id", widget_id)
+                .finish(),
+            Self::StartWidget { session, .. } => f
+                .debug_struct("StartWidget")
+                .field("session", session)
+                .finish_non_exhaustive(),
+            Self::WidgetLoaded { session } => f
+                .debug_struct("WidgetLoaded")
+                .field("session", session)
+                .finish(),
+            // Der Inhalt kann Zugangsdaten des Widgets enthalten.
+            Self::WidgetMessage { session, .. } => f
+                .debug_struct("WidgetMessage")
+                .field("session", session)
+                .finish_non_exhaustive(),
+            Self::AnswerWidgetCapabilities { session, allow } => f
+                .debug_struct("AnswerWidgetCapabilities")
+                .field("session", session)
+                .field("allow", allow)
+                .finish(),
+            Self::StopWidget { session } => f
+                .debug_struct("StopWidget")
+                .field("session", session)
+                .finish(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
@@ -263,6 +395,12 @@ pub enum CoreEvent {
     Spaces(Vec<Space>),
     /// `data` sind die Bytes einer Bilddatei; `None`, wenn es keine Vorschau gibt.
     Thumbnail {
+        room_id: String,
+        key: String,
+        data: Option<Arc<Vec<u8>>>,
+    },
+    /// Bild im Original; `None`, wenn es nicht geladen werden konnte.
+    Image {
         room_id: String,
         key: String,
         data: Option<Arc<Vec<u8>>>,
@@ -313,6 +451,38 @@ pub enum CoreEvent {
         /// Grund, falls es nicht geklappt hat.
         error: Option<String>,
     },
+    /// Ausgang von `StartDirect`, `CreateRoom` und `JoinRoom`; im Fehlerfall
+    /// mit dem Grund.
+    NewChatFinished(Result<NewRoom, String>),
+    /// Ausgang von `SearchUsers`.
+    UserResults {
+        query: String,
+        result: Result<Vec<UserHit>, String>,
+    },
+    /// Antwort auf `LoadWidgets`, auch nach `AddWidget` und `RemoveWidget`.
+    Widgets {
+        room_id: String,
+        widgets: Vec<RoomWidget>,
+        /// Das eigene Konto darf Widgets anlegen und entfernen.
+        can_manage: bool,
+        /// Grund, falls die Liste nicht geladen werden konnte.
+        error: Option<String>,
+    },
+    /// Diese Adresse soll die Oberfläche laden.
+    WidgetReady {
+        session: u64,
+        url: String,
+    },
+    /// JSON des Kerns an die Seite.
+    WidgetMessage {
+        session: u64,
+        message: String,
+    },
+    /// Das Widget bittet um Rechte, in Worten.
+    WidgetCapabilities {
+        session: u64,
+        items: Vec<String>,
+    },
     /// Stand der Verschlüsselung dieses Geräts.
     Encryption {
         device_verified: bool,
@@ -323,6 +493,21 @@ pub enum CoreEvent {
     RecoveryKey {
         key: Secret,
     },
+}
+
+/// Eine in den Raum eingebundene Webanwendung.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomWidget {
+    pub id: String,
+    pub name: String,
+    /// Art laut Ereignis, z. B. `m.custom` oder `jitsi`.
+    pub kind: String,
+    /// Adresse mit noch offenen `$matrix_…`-Platzhaltern.
+    pub url: String,
+    /// Matrix-ID, die das Widget zuletzt gesetzt hat.
+    pub added_by: String,
+    /// Die Widget-API beginnt beim Laden der Seite, nicht erst auf Bitte der Seite.
+    pub wait_for_load: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,6 +641,47 @@ pub struct RoomSummary {
     pub is_favourite: bool,
 }
 
+/// Angaben für einen neuen Raum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRoomRequest {
+    pub name: String,
+    /// Leer: ohne Thema.
+    pub topic: String,
+    /// Jede Person mit Adresse oder ID darf beitreten.
+    pub public: bool,
+    /// Nur für private Räume; öffentliche sind nie verschlüsselt.
+    pub encrypted: bool,
+    /// Gewünschte Adresse eines öffentlichen Raums, leer: keine.
+    pub alias: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRoom {
+    pub room_id: String,
+    /// Spaces stehen nicht in der Raumliste.
+    pub is_space: bool,
+}
+
+/// Treffer der Personensuche.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserHit {
+    pub user_id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
+}
+
+/// Art einer Nachricht, die nicht als Markdown-Text rausgeht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKind {
+    /// `m.emote`, „* Anna winkt“.
+    Emote,
+    /// Ohne Formatierung und Erwähnungen.
+    Plain,
+    /// Verdeckt, bis man darauf klickt.
+    Spoiler,
+}
+
 /// Wovon ein Raum benachrichtigt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationMode {
@@ -481,6 +707,8 @@ pub enum RoomChange {
     Invite(String),
     /// Mitglied entfernen oder dessen Einladung zurückziehen.
     Remove(String),
+    Ban(String),
+    Unban(String),
     /// Lässt sich nicht rückgängig machen.
     EnableEncryption,
 }
@@ -579,6 +807,8 @@ pub struct Message {
     pub timestamp_ms: u64,
     pub is_own: bool,
     pub edited: bool,
+    /// Aktion in der dritten Person (`/me`).
+    pub emote: bool,
     /// `EditText` ist für diese Nachricht möglich.
     pub editable: bool,
     pub send_state: SendState,

@@ -21,6 +21,8 @@ gpui-kit = "=1.1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { version = "1", default-features = false }
 dirs = "6"
+# Dieselbe Fassung nutzt GPUI ohnehin.
+resvg = { version = "0.49", default-features = false }
 
 [profile.release]
 lto = "thin"

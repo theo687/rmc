@@ -104,6 +104,9 @@ pub(crate) async fn clear(data_dir: &Path) -> Result<()> {
         ignore_missing(fs::remove_file(insecure_file(&data_dir)))?;
         ignore_missing(fs::remove_file(account_file(&data_dir)))?;
         ignore_missing(fs::remove_dir_all(sdk_store(&data_dir)))?;
+        // Cookies der Widgets. Ist die Ansicht noch offen, sperrt Windows die
+        // Dateien; das darf die Abmeldung nicht aufhalten.
+        let _ = fs::remove_dir_all(data_dir.join("webview"));
         // Zuletzt, damit ein gesperrter Schlüsselspeicher keine Dateien zurücklässt.
         if let Some(account) = account
             && !insecure()

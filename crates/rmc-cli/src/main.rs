@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use rmc_core::{
-    Command, CoreConfig, CoreEvent, CoreHandle, NotificationMode, RoomChange, RoomSummary, Space,
-    TimelineItem, TimelineKind, VerificationState,
+    Command, CoreConfig, CoreEvent, CoreHandle, NotificationMode, RoomChange, RoomSummary,
+    RoomWidget, Space, TimelineItem, TimelineKind, VerificationState,
 };
 
 const HELP: &str = "\
@@ -30,7 +30,14 @@ Befehle:
   room-name|room-topic <nr> <text>, room-avatar <nr> [pfad]
   notify <nr> all|mentions|mute|default, favourite <nr> on|off
   invite|kick <nr> <matrix-id>, encrypt <nr>
+  dm <matrix-id> | users <suche>  Direktnachricht öffnen, Personen suchen
+  create|create-public <name>     Raum anlegen
+  join <adresse|id|link>          Raum betreten
   spaces                          Spaces anzeigen
+  widgets <nr>                    Widgets eines Raums laden
+  widget-add <nr> <url> <name> | widget-remove <nr> <widget>
+  widget-open <nr> <widget>, dann wie die Seite: widget-loaded,
+  widget-say <json>, widget-allow | widget-deny, widget-close
   thumb <nr> | save <nr> <pfad>   Vorschau laden, Anhang speichern
   file <pfad>                     Datei senden
   search <text> | find <text>     überall bzw. im offenen Raum suchen
@@ -48,6 +55,7 @@ struct View {
     open: Option<String>,
     timeline: Vec<TimelineItem>,
     spaces: Vec<Space>,
+    widgets: Vec<RoomWidget>,
 }
 
 fn main() {
@@ -117,6 +125,26 @@ fn main() {
             "accept-invite" => {
                 room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
             }
+            "dm" if !rest.is_empty() => Some(Command::StartDirect {
+                user_id: rest.into(),
+            }),
+            "create" | "create-public" if !rest.is_empty() => {
+                Some(Command::CreateRoom(rmc_core::NewRoomRequest {
+                    name: rest.into(),
+                    topic: String::new(),
+                    public: verb == "create-public",
+                    encrypted: true,
+                    alias: if verb == "create-public" {
+                        rest.into()
+                    } else {
+                        String::new()
+                    },
+                }))
+            }
+            "join" if !rest.is_empty() => Some(Command::JoinRoom {
+                target: rest.into(),
+            }),
+            "users" if !rest.is_empty() => Some(Command::SearchUsers { query: rest.into() }),
             "watch" => Some(Command::WatchRoom {
                 room_id: room_id(&view, rest),
             }),
@@ -146,6 +174,8 @@ fn main() {
             "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
                 room_id,
                 path: rest.into(),
+                caption: None,
+                reply_to: None,
             }),
             "search" if !rest.is_empty() => Some(Command::Search {
                 query: rest.into(),
@@ -154,6 +184,32 @@ fn main() {
             "find" if !rest.is_empty() => view.open.clone().map(|room_id| Command::Search {
                 query: rest.into(),
                 room_id: Some(room_id),
+            }),
+            "widgets" => room_id(&view, rest).map(|room_id| Command::LoadWidgets { room_id }),
+            "widget-add" => widget_add(&view, rest),
+            "widget-remove" => widget(&view, rest).map(|(room_id, widget)| Command::RemoveWidget {
+                room_id,
+                widget_id: widget.id,
+            }),
+            "widget-open" => widget(&view, rest).map(|(room_id, widget)| Command::StartWidget {
+                session: WIDGET_SESSION,
+                room_id,
+                widget,
+                dark: false,
+            }),
+            "widget-loaded" => Some(Command::WidgetLoaded {
+                session: WIDGET_SESSION,
+            }),
+            "widget-say" => Some(Command::WidgetMessage {
+                session: WIDGET_SESSION,
+                message: rest.into(),
+            }),
+            "widget-allow" | "widget-deny" => Some(Command::AnswerWidgetCapabilities {
+                session: WIDGET_SESSION,
+                allow: verb == "widget-allow",
+            }),
+            "widget-close" => Some(Command::StopWidget {
+                session: WIDGET_SESSION,
             }),
             "avatar" if !rest.is_empty() => Some(Command::FetchAvatar { url: rest.into() }),
             "verify" => Some(Command::RequestVerification),
@@ -199,6 +255,29 @@ fn main() {
 
     core.send(Command::Shutdown);
     let _ = printer.join();
+}
+
+/// Die Kommandozeile öffnet immer nur ein Widget.
+const WIDGET_SESSION: u64 = 1;
+
+/// `<Raum-Nr> <Widget-Nr>`
+fn widget(view: &View, rest: &str) -> Option<(String, RoomWidget)> {
+    let (room, widget) = rest.split_once(' ')?;
+    Some((
+        room_id(view, room)?,
+        view.widgets.get(widget.parse::<usize>().ok()?)?.clone(),
+    ))
+}
+
+fn widget_add(view: &View, rest: &str) -> Option<Command> {
+    let mut parts = rest.splitn(3, ' ');
+    let room_id = room_id(view, parts.next()?)?;
+    let url = parts.next()?.to_owned();
+    Some(Command::AddWidget {
+        room_id,
+        url,
+        name: parts.next()?.to_owned(),
+    })
 }
 
 fn login(rest: &str) -> Option<Command> {
@@ -303,6 +382,8 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::RoomPermissions { delete_others, .. } => {
             println!("* Fremde Nachrichten löschen: {delete_others}");
         }
+        CoreEvent::NewChatFinished(result) => println!("* Neuer Chat: {result:?}"),
+        CoreEvent::UserResults { result, .. } => println!("* Personen: {result:?}"),
         CoreEvent::RoomDetails(details) => println!("* {details:#?}"),
         CoreEvent::RoomMembers { members, .. } => {
             println!("* Mitglieder: {}", members.len());
@@ -326,6 +407,24 @@ fn handle(view: &mut View, event: CoreEvent) {
             None => println!("* Profil geändert: {change:?}"),
         },
         CoreEvent::Error { message } => println!("! {message}"),
+        CoreEvent::Widgets {
+            widgets,
+            can_manage,
+            error,
+            ..
+        } => {
+            println!(
+                "* Widgets: {} verwalten={can_manage} {error:?}",
+                widgets.len()
+            );
+            for (number, widget) in widgets.iter().enumerate() {
+                println!("    {number} {} {}", widget.name, widget.url);
+            }
+            view.widgets = widgets;
+        }
+        CoreEvent::WidgetReady { url, .. } => println!("* Widget-Adresse: {url}"),
+        CoreEvent::WidgetMessage { message, .. } => println!("* Widget <- {message}"),
+        CoreEvent::WidgetCapabilities { items, .. } => println!("* Widget bittet: {items:?}"),
         CoreEvent::Spaces(spaces) => {
             println!("* Spaces: {}", spaces.len());
             view.spaces = spaces;
@@ -333,6 +432,10 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::Thumbnail { data, .. } => match data {
             Some(data) => println!("* Vorschau: {} Bytes", data.len()),
             None => println!("* Keine Vorschau"),
+        },
+        CoreEvent::Image { data, .. } => match data {
+            Some(data) => println!("* Bild: {} Bytes", data.len()),
+            None => println!("* Bild nicht geladen"),
         },
         CoreEvent::AttachmentSaved { path, .. } => println!("* Gespeichert: {}", path.display()),
         CoreEvent::Notification(n) => println!(

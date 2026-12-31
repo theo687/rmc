@@ -34,8 +34,9 @@ fn content(settings: &Settings, notification: &Notification) -> (String, String)
 
 /// Linux-Benachrichtigungsdienste lesen den Text als Markup; fremde Inhalte
 /// dürfen dort keine Links oder Bilder erzeugen.
+#[cfg(not(windows))]
 fn escape(text: &str) -> String {
-    if cfg!(any(windows, target_os = "macos")) {
+    if cfg!(target_os = "macos") {
         return text.to_owned();
     }
     text.replace('&', "&amp;")
@@ -56,19 +57,37 @@ impl AppView {
             return;
         }
         let (title, body) = content(&self.settings, notification);
-        // Der Aufruf kann blockieren, deshalb nicht im Oberflächen-Thread.
-        cx.background_spawn(async move {
-            let shown = notify_rust::Notification::new()
-                .appname("Matrix")
-                .summary(&title)
-                .body(&escape(&body))
-                .show();
-            if let Err(error) = shown {
-                eprintln!("Benachrichtigung nicht angezeigt: {error}");
-            }
-        })
-        .detach();
+        show(&notification.room_id, title, body, cx);
     }
+}
+
+/// Über GPUI, damit die Meldung unter dem Namen der App erscheint. `notify-rust`
+/// meldet ohne eigene Kennung als PowerShell.
+#[cfg(windows)]
+fn show(room_id: &str, title: String, body: String, cx: &mut App) {
+    cx.show_system_notification(SystemNotification {
+        // Je Raum eine Meldung; eine neue ersetzt die alte.
+        tag: room_id.to_owned().into(),
+        title: title.into(),
+        body: body.into(),
+        actions: Vec::new(),
+    });
+}
+
+#[cfg(not(windows))]
+fn show(_room_id: &str, title: String, body: String, cx: &mut App) {
+    // Der Aufruf kann blockieren, deshalb nicht im Oberflächen-Thread.
+    cx.background_spawn(async move {
+        let shown = notify_rust::Notification::new()
+            .appname(crate::app::APP_NAME)
+            .summary(&title)
+            .body(&escape(&body))
+            .show();
+        if let Err(error) = shown {
+            eprintln!("Benachrichtigung nicht angezeigt: {error}");
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]
