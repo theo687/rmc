@@ -21,5 +21,7 @@ mod theme;
 mod themes;
 mod timeline;
 mod widgets;
+#[cfg(windows)]
+mod windows_shell;
 
 pub use app::{CommandSink, run};

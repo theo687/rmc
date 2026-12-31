@@ -24,7 +24,8 @@ jobs:
     name: Release veröffentlichen
     runs-on: ubuntu-24.04
     steps:
-      - name: Build-Lauf suchen, Artefakte packen und Release anlegen
+      - name: Build-Lauf suchen
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -66,12 +67,34 @@ jobs:
           fi
 
           echo "Release $tag aus Build-Lauf $run (${sha:0:7})" | tee -a "$GITHUB_STEP_SUMMARY"
-          win=rust-matrix-client-windows-x86_64
-          linux=rust-matrix-client-linux-x86_64
-          gh run download "$run" -n "$win" -D "artifacts/$win"
-          gh run download "$run" -n "$linux" -D "artifacts/$linux"
-          (cd "artifacts/$win" && zip -r "$GITHUB_WORKSPACE/$win.zip" .)
-          chmod +x "artifacts/$linux"/rmc-*
-          tar -czf "$linux.tar.gz" -C "artifacts/$linux" .
-          gh release create "$tag" --target "$sha" --generate-notes --prerelease \
-            "$win.zip" "$linux.tar.gz"
+          printf 'run=%s\nsha=%s\ntag=%s\n' "$run" "$sha" "$tag" >> "$GITHUB_OUTPUT"
+
+      # gh run download kann nur ZIP-Artefakte, die Programme liegen aber einzeln vor.
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ steps.build.outputs.run }}
+          github-token: ${{ github.token }}
+          pattern: rmc-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ steps.build.outputs.sha }}
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          # Die GPL-Lizenz liegt den Programmen als eigene Datei bei.
+          gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/LICENSE?ref=$SHA" > LICENSE
+          files=()
+          for bin in rmc-desktop rmc-cli; do
+            files+=("artifacts/$bin-windows-x86_64.exe" "artifacts/$bin-linux-x86_64")
+          done
+          for file in "${files[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "::error::$file fehlt im Build-Lauf."
+              exit 1
+            fi
+          done
+          gh release create "$TAG" --target "$SHA" --generate-notes --prerelease "${files[@]}" LICENSE

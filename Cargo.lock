@@ -7139,6 +7139,7 @@ dependencies = [
  "matrix-sdk-ui",
  "mime_guess",
  "pulldown-cmark",
+ "resvg",
  "serde",
  "serde_json",
  "tokio",
@@ -7164,8 +7165,11 @@ dependencies = [
  "gpui-kit",
  "image",
  "notify-rust",
+ "raw-window-handle",
  "rmc-core",
  "tokio",
+ "windows 0.62.2",
+ "windows-registry 0.6.1",
 ]
 
 [[package]]

@@ -63,24 +63,16 @@ jobs:
       - name: Release-Build
         run: cargo build --workspace --release --locked
 
+      # Der Dateiname ist zugleich der Name des Downloads, daher mit Plattform.
       - name: Programme einsammeln
         shell: bash
         run: |
           mkdir -p dist smoke
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
-          found=0
           for bin in rmc-desktop rmc-cli; do
-            if [ -f "target/release/$bin$ext" ]; then
-              cp "target/release/$bin$ext" dist/
-              found=1
-            fi
+            cp "target/release/$bin$ext" "dist/$bin-${{ matrix.name }}$ext"
           done
-          if [ "$found" = 0 ]; then
-            echo "Keine ausführbare Datei in target/release gefunden." >&2
-            exit 1
-          fi
-          cp LICENSE dist/
           ls -l dist
 
       # Startet die App mit Testdaten und prüft, dass nach 20 s ein Fenster offen ist.
@@ -88,7 +80,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $app = Start-Process -FilePath dist\rmc-desktop.exe -ArgumentList "--demo" -PassThru `
+          $app = Start-Process -FilePath dist\rmc-desktop-${{ matrix.name }}.exe -ArgumentList "--demo" -PassThru `
             -RedirectStandardError smoke\stderr.txt -RedirectStandardOutput smoke\stdout.txt
           Start-Sleep -Seconds 20
           $app.Refresh()
@@ -101,20 +93,28 @@ jobs:
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $img.Save("$PWD\smoke\screenshot.png")
+          $img.Save("$PWD\smoke\starttest-windows.png")
           Stop-Process -Id $app.Id
           if (-not $hasWindow) { throw "rmc-desktop läuft, hat aber kein Fenster geöffnet" }
 
+      # archive: false lädt genau eine Datei ohne ZIP hoch, deshalb ein Schritt je Datei.
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && !cancelled()
         with:
-          name: starttest-windows
-          path: smoke/
+          path: smoke/starttest-windows.png
+          archive: false
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
-          name: rust-matrix-client-${{ matrix.name }}
-          path: dist/
+          path: dist/rmc-desktop-${{ matrix.name }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/rmc-cli-${{ matrix.name }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          archive: false
           if-no-files-found: error
           retention-days: 30

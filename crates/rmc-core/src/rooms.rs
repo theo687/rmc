@@ -6,6 +6,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use matrix_sdk::Room;
 use matrix_sdk::latest_events::LatestEventValue;
+use matrix_sdk::ruma::OwnedMxcUri;
 use matrix_sdk::ruma::events::room::message::{MessageType, Relation, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
 use matrix_sdk_ui::RoomListService;
@@ -62,11 +63,8 @@ async fn summarize(room: Room) -> RoomSummary {
     let is_direct = room.is_direct().await.unwrap_or(false);
     let mut avatar_url = room.avatar_url();
     // Direktnachrichten haben meist kein eigenes Raumbild.
-    if avatar_url.is_none()
-        && is_direct
-        && let [hero] = room.heroes().await.as_slice()
-    {
-        avatar_url = hero.avatar_url.clone();
+    if avatar_url.is_none() && is_direct {
+        avatar_url = partner_avatar(&room).await;
     }
     RoomSummary {
         id: room.room_id().to_string(),
@@ -87,6 +85,29 @@ async fn summarize(room: Room) -> RoomSummary {
         is_invite: room.state() == matrix_sdk::RoomState::Invited,
         is_favourite: room.is_favourite(),
     }
+}
+
+/// Bild des Gegenübers einer Direktnachricht. Sind mehrere dabei, etwa mit
+/// einem Bridge-Bot, zählt die Person, mit der der Chat angelegt wurde.
+async fn partner_avatar(room: &Room) -> Option<OwnedMxcUri> {
+    let heroes = room.heroes().await;
+    let partner = match heroes.as_slice() {
+        [only] => only,
+        several => {
+            let targets = room.direct_targets();
+            several.iter().find(|hero| {
+                targets
+                    .iter()
+                    .any(|target| target.as_str() == hero.user_id.as_str())
+            })?
+        }
+    };
+    if partner.avatar_url.is_some() {
+        return partner.avatar_url.clone();
+    }
+    // Die Kurzangaben des Servers kommen manchmal ohne Bild.
+    let member = room.get_member_no_sync(&partner.user_id).await.ok()??;
+    member.avatar_url().map(ToOwned::to_owned)
 }
 
 /// Anzeigename des Absenders der Vorschau und ob es das eigene Konto ist.
