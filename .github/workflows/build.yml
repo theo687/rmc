@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -118,3 +119,16 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+
+  download-probe:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+          pattern: rmc-*
+          merge-multiple: true
+          path: artifacts
+      - run: ls -l artifacts && file artifacts/*
