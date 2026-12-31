@@ -193,6 +193,7 @@ mod tests {
                 timestamp_ms,
                 is_own: false,
                 edited: false,
+                emote: false,
                 editable: false,
                 send_state: SendState::Sent,
                 reactions: Vec::new(),

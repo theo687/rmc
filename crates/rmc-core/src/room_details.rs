@@ -252,6 +252,8 @@ async fn apply(room: &Room, settings: &NotificationSettings, change: &RoomChange
             room.invite_user_by_id(&user_id).await?;
         }
         RoomChange::Remove(user_id) => room.kick_user(&UserId::parse(user_id)?, None).await?,
+        RoomChange::Ban(user_id) => room.ban_user(&UserId::parse(user_id)?, None).await?,
+        RoomChange::Unban(user_id) => room.unban_user(&UserId::parse(user_id)?, None).await?,
         RoomChange::EnableEncryption => room.enable_encryption().await?,
     }
     Ok(())

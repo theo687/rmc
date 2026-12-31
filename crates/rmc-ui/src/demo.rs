@@ -13,7 +13,7 @@ use rmc_core::{
     Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Member, MemberRole,
     MentionNames, Message, NotificationMode, ProfileChange, Reaction, RecoveryState, ReplyPreview,
     RoomChange, RoomDetails, RoomRights, RoomSummary, RoomWidget, SearchHit, Secret, SendState,
-    SessionState, Space, SyncState, TimelineItem, TimelineKind, VerificationState,
+    SessionState, Space, SyncState, TextKind, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -165,6 +165,7 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
             timestamp_ms: now - (count - index) as u64 * 60_000,
             is_own,
             edited: index % 37 == 5,
+            emote: false,
             editable: is_own,
             send_state: SendState::Sent,
             reactions: if index % 11 == 4 {
@@ -208,6 +209,7 @@ fn say(from: &str, now: u64, minutes: u64, body: &str) -> Message {
         timestamp_ms: now - minutes * 60_000,
         is_own,
         edited: false,
+        emote: false,
         editable: is_own,
         send_state: SendState::Sent,
         reactions: Vec::new(),
@@ -698,7 +700,10 @@ impl Demo {
                 is_invited: true,
                 ..member("", MemberRole::Member, true)
             }),
-            RoomChange::Remove(user_id) => members.retain(|m| m.user_id != *user_id),
+            RoomChange::Remove(user_id) | RoomChange::Ban(user_id) => {
+                members.retain(|m| m.user_id != *user_id);
+            }
+            RoomChange::Unban(_) => {}
             RoomChange::EnableEncryption => details.is_encrypted = Some(true),
         }
         details.member_count = members.len() as u64;
@@ -862,6 +867,48 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             },
         ],
         Command::DeleteMessage { room_id, key } => demo.delete(room_id, &key),
+        Command::SendSpecial {
+            room_id,
+            kind,
+            body,
+            reply_to,
+        } => {
+            let mut events = respond(
+                Command::SendText {
+                    room_id,
+                    body,
+                    reply_to,
+                },
+                demo,
+            );
+            if let Some(CoreEvent::Timeline { diffs, .. }) = events.first_mut()
+                && let Some(ListDiff::PushBack { value }) = diffs.first_mut()
+                && let TimelineKind::Message(message) = &mut value.kind
+            {
+                match kind {
+                    TextKind::Emote => message.emote = true,
+                    TextKind::Plain => message.formatted = None,
+                    TextKind::Spoiler => {
+                        message.formatted =
+                            Some(format!("<span data-mx-spoiler>{}</span>", message.body));
+                        message.body = "[Spoiler]".into();
+                    }
+                }
+                let key = value.key.clone();
+                if let Some(TimelineItem { kind, .. }) = demo
+                    .timelines
+                    .values_mut()
+                    .flatten()
+                    .find(|item| item.key == key)
+                {
+                    *kind = value.kind.clone();
+                }
+            }
+            events
+        }
+        Command::JoinRoom { target } => vec![CoreEvent::Error {
+            message: format!("Im Demo-Betrieb gibt es {target} nicht."),
+        }],
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
             message.formatted = rmc_core::markdown_html(&body);
             message.body = body;

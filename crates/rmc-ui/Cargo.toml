@@ -13,11 +13,17 @@ rmc-core.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-notify-rust = "4"
 # Eigene Chathintergründe und Fenstersymbol; dieselbe Fassung nutzt GPUI ohnehin.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
+[target.'cfg(not(windows))'.dependencies]
+notify-rust = "4"
+
+# Titelleiste und Benachrichtigungssymbol; dieselben Fassungen nutzt GPUI ohnehin.
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows-registry = "0.6"
 # Eingebettete Widgets (WebView2). Fassung passend zu gpui-kit.
 gpui-webview = "=1.1.0"
 wry = "0.57"

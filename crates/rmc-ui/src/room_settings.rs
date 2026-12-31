@@ -120,6 +120,14 @@ fn outcome(change: &RoomChange, error: Option<&str>) -> Result<Option<String>, S
             format!("{id} nicht entfernt"),
             Some(format!("{id} ist entfernt")),
         ),
+        RoomChange::Ban(id) => (
+            format!("{id} nicht gesperrt"),
+            Some(format!("{id} ist gesperrt")),
+        ),
+        RoomChange::Unban(id) => (
+            format!("Sperre für {id} nicht aufgehoben"),
+            Some(format!("Sperre für {id} ist aufgehoben")),
+        ),
         RoomChange::EnableEncryption => (
             "Verschlüsselung nicht eingeschaltet".to_owned(),
             Some("Verschlüsselung ist eingeschaltet".to_owned()),

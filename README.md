@@ -25,6 +25,14 @@ Eingebettet im Fenster laufen Widgets nur unter Windows (WebView2, bei
 Windows 11 schon dabei). Unter Linux öffnet der Client sie im Browser, dort ohne
 Verbindung zum Raum. Noch nicht unterstützt: Sticker-Auswahl und Element Call.
 
+## Fertige Programme
+
+Build-Läufe und Releases liefern die Programme einzeln, ohne Archiv: `rmc-desktop-…` ist die App, `rmc-cli-…` das Kommandozeilenwerkzeug. Unter Linux nach dem Herunterladen einmal ausführbar machen:
+
+```sh
+chmod +x rmc-desktop-linux-x86_64
+```
+
 ## Release erstellen
 
 Das Release baut nichts neu, sondern übernimmt die Programme aus dem Build-Lauf nach dem Merge auf `main`.

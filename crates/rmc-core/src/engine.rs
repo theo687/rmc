@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::notification_settings::NotificationSettings;
-use matrix_sdk::ruma::RoomId;
+use matrix_sdk::ruma::{RoomId, RoomOrAliasId};
 use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::broadcast::error::RecvError;
@@ -417,6 +417,33 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
             open_room(session, &room_id)?
                 .send_text(body, reply_to)
                 .await?;
+        }
+        Command::SendSpecial {
+            room_id,
+            kind,
+            body,
+            reply_to,
+        } => {
+            open_room(session, &room_id)?
+                .send_special(kind, body, reply_to)
+                .await?;
+        }
+        Command::JoinRoom { target } => {
+            let id = RoomOrAliasId::parse(&target)
+                .with_context(|| format!("„{target}“ ist kein gültiger Raum"))?;
+            let client = session.client.clone();
+            let events = events.clone();
+            session.tasks.spawn(async move {
+                match client.join_room_by_id_or_alias(&id, &[]).await {
+                    Ok(room) => emit(
+                        &events,
+                        CoreEvent::Joined {
+                            room_id: room.room_id().to_string(),
+                        },
+                    ),
+                    Err(error) => report(&events, "Beitritt nicht möglich", error),
+                }
+            });
         }
         Command::EditText { room_id, key, body } => {
             open_room(session, &room_id)?.edit_text(&key, body).await?;
