@@ -9,8 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+resvg.workspace = true
 # bundled-sqlite: kein System-SQLite nötig (Windows).
-matrix-sdk = { workspace = true, features = ["bundled-sqlite"] }
+# experimental-widgets: Treiber für die Widget-API.
+matrix-sdk = { workspace = true, features = ["bundled-sqlite", "experimental-widgets"] }
 matrix-sdk-ui.workspace = true
 matrix-sdk-base = "=0.21.0"
 anyhow = "1"
@@ -23,6 +25,8 @@ getrandom = "0.3"
 keyring-core = "1"
 imagesize = "0.14"
 mime_guess = "2"
+url = "2"
+language-tags = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1", default-features = false }

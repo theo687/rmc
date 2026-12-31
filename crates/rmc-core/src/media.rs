@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::Client;
@@ -21,6 +22,7 @@ use matrix_sdk_ui::timeline::{
 
 use crate::engine::{Events, emit, report};
 use crate::mentions::Directory;
+use crate::svg;
 use crate::timeline::find_event;
 use crate::{Attachment, AttachmentKind, CoreEvent, markdown};
 
@@ -41,25 +43,62 @@ pub(crate) async fn limit_cache(client: &Client, events: &Events) {
 
 /// Kantenlänge der Avatarbilder in Pixeln.
 const AVATAR_SIZE: u32 = 96;
+/// SVG lässt sich beliebig scharf rastern, also auch für skalierte Bildschirme.
+const SVG_SIZE: u32 = 192;
+/// Längere Seite einer SVG-Vorschau im Chat.
+const SVG_PREVIEW_SIZE: u32 = 800;
+/// Kantenlänge eines SVG in der Großansicht.
+const SVG_VIEW_SIZE: u32 = 2048;
+
+/// Wartezeiten vor weiteren Versuchen, etwa direkt nach dem Start oder wenn ein
+/// fremder Server noch nicht geantwortet hat.
+const AVATAR_RETRIES: [u64; 2] = [2, 10];
 
 pub(crate) async fn avatar(client: Client, url: String, events: Events) {
-    let request = MediaRequestParameters {
-        source: MediaSource::Plain(url.as_str().into()),
-        format: MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
-            Method::Crop,
-            AVATAR_SIZE.into(),
-            AVATAR_SIZE.into(),
-        )),
-    };
+    let mut data = load_avatar(&client, &url).await;
+    for seconds in AVATAR_RETRIES {
+        if data.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        data = load_avatar(&client, &url).await;
+    }
     // Fehlende Bilder sind alltäglich; die Oberfläche zeigt dann Buchstaben.
-    let data = client
-        .media()
-        .get_media_content(&request, true)
-        .await
-        .ok()
-        .filter(|data| data.len() as u64 <= MAX_PREVIEW)
-        .map(Arc::new);
+    let data = match data.ok().filter(|data| data.len() as u64 <= MAX_PREVIEW) {
+        // Server verkleinern SVG nicht, und die Oberfläche zeigt nur Pixelbilder.
+        Some(data) if svg::is_svg(&data) => {
+            tokio::task::spawn_blocking(move || svg::to_square_png(&data, SVG_SIZE))
+                .await
+                .ok()
+                .flatten()
+        }
+        data => data,
+    }
+    .map(Arc::new);
     emit(&events, CoreEvent::Avatar { url, data });
+}
+
+/// Die Verkleinerung des Servers, sonst das Original: nicht jedes Bild kann ein
+/// Server verkleinern.
+async fn load_avatar(client: &Client, url: &str) -> matrix_sdk::Result<Vec<u8>> {
+    let request = |format| MediaRequestParameters {
+        source: MediaSource::Plain(url.into()),
+        format,
+    };
+    let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+        Method::Crop,
+        AVATAR_SIZE.into(),
+        AVATAR_SIZE.into(),
+    ));
+    let media = client.media();
+    match media.get_media_content(&request(thumbnail), true).await {
+        Ok(data) => Ok(data),
+        Err(_) => {
+            media
+                .get_media_content(&request(MediaFormat::File), true)
+                .await
+        }
+    }
 }
 
 /// Bildformat am Inhalt; nur was die Oberfläche auch zeigen kann.
@@ -190,7 +229,14 @@ pub(crate) async fn thumbnail(timeline: &Timeline, key: &str) -> Result<Option<V
         _ => return Ok(None),
     };
     // Die Größenangabe stammt vom Absender.
-    Ok((data.len() as u64 <= MAX_PREVIEW).then_some(data))
+    if data.len() as u64 > MAX_PREVIEW {
+        return Ok(None);
+    }
+    if svg::is_svg(&data) {
+        let png = tokio::task::spawn_blocking(move || svg::to_png(&data, SVG_PREVIEW_SIZE));
+        return Ok(png.await?);
+    }
+    Ok(Some(data))
 }
 
 /// Der Anhang in Originalgröße.
@@ -203,6 +249,16 @@ pub(crate) async fn original(timeline: &Timeline, key: &str) -> Result<Vec<u8>> 
         _ => bail!("Die Nachricht hat keinen Anhang"),
     };
     fetch(timeline, source, MediaFormat::File).await
+}
+
+/// Das Bild für die Großansicht; SVG wird dafür in PNG umgewandelt.
+pub(crate) async fn view(timeline: &Timeline, key: &str) -> Result<Vec<u8>> {
+    let data = original(timeline, key).await?;
+    if !svg::is_svg(&data) {
+        return Ok(data);
+    }
+    let png = tokio::task::spawn_blocking(move || svg::to_png(&data, SVG_VIEW_SIZE));
+    png.await?.context("Das SVG lässt sich nicht darstellen")
 }
 
 pub(crate) async fn save(timeline: &Timeline, key: &str, path: &Path) -> Result<()> {

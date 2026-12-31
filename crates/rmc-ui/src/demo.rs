@@ -8,11 +8,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::webview::DEMO_URL;
 use rmc_core::{
     Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Member, MemberRole,
     MentionNames, Message, NotificationMode, ProfileChange, Reaction, RecoveryState, ReplyPreview,
-    RoomChange, RoomDetails, RoomRights, RoomSummary, SearchHit, Secret, SendState, SessionState,
-    Space, SyncState, TimelineItem, TimelineKind, VerificationState,
+    RoomChange, RoomDetails, RoomRights, RoomSummary, RoomWidget, SearchHit, Secret, SendState,
+    SessionState, Space, SyncState, TextKind, TimelineItem, TimelineKind, VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -164,6 +165,7 @@ fn message(room: &str, index: usize, count: usize, now: u64) -> TimelineItem {
             timestamp_ms: now - (count - index) as u64 * 60_000,
             is_own,
             edited: index % 37 == 5,
+            emote: false,
             editable: is_own,
             send_state: SendState::Sent,
             reactions: if index % 11 == 4 {
@@ -207,6 +209,7 @@ fn say(from: &str, now: u64, minutes: u64, body: &str) -> Message {
         timestamp_ms: now - minutes * 60_000,
         is_own,
         edited: false,
+        emote: false,
         editable: is_own,
         send_state: SendState::Sent,
         reactions: Vec::new(),
@@ -697,7 +700,10 @@ impl Demo {
                 is_invited: true,
                 ..member("", MemberRole::Member, true)
             }),
-            RoomChange::Remove(user_id) => members.retain(|m| m.user_id != *user_id),
+            RoomChange::Remove(user_id) | RoomChange::Ban(user_id) => {
+                members.retain(|m| m.user_id != *user_id);
+            }
+            RoomChange::Unban(_) => {}
             RoomChange::EnableEncryption => details.is_encrypted = Some(true),
         }
         details.member_count = members.len() as u64;
@@ -709,6 +715,26 @@ impl Demo {
             error,
         });
         events
+    }
+}
+
+fn demo_widgets(room_id: String) -> CoreEvent {
+    let widget = |id: &str, name: &str, url: &str| RoomWidget {
+        id: id.into(),
+        name: name.into(),
+        kind: "m.custom".into(),
+        url: url.into(),
+        added_by: "@anna:demo".into(),
+        wait_for_load: true,
+    };
+    CoreEvent::Widgets {
+        room_id,
+        widgets: vec![
+            widget("demo", "Demo-Widget", DEMO_URL),
+            widget("pad", "Notizblock", "https://pad.example.org/p/raum"),
+        ],
+        can_manage: true,
+        error: None,
     }
 }
 
@@ -841,6 +867,45 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             },
         ],
         Command::DeleteMessage { room_id, key } => demo.delete(room_id, &key),
+        Command::SendSpecial {
+            room_id,
+            kind,
+            body,
+            reply_to,
+        } => {
+            let mut events = respond(
+                Command::SendText {
+                    room_id,
+                    body,
+                    reply_to,
+                },
+                demo,
+            );
+            if let Some(CoreEvent::Timeline { diffs, .. }) = events.first_mut()
+                && let Some(ListDiff::PushBack { value }) = diffs.first_mut()
+                && let TimelineKind::Message(message) = &mut value.kind
+            {
+                match kind {
+                    TextKind::Emote => message.emote = true,
+                    TextKind::Plain => message.formatted = None,
+                    TextKind::Spoiler => {
+                        message.formatted =
+                            Some(format!("<span data-mx-spoiler>{}</span>", message.body));
+                        message.body = "[Spoiler]".into();
+                    }
+                }
+                let key = value.key.clone();
+                if let Some(TimelineItem { kind, .. }) = demo
+                    .timelines
+                    .values_mut()
+                    .flatten()
+                    .find(|item| item.key == key)
+                {
+                    *kind = value.kind.clone();
+                }
+            }
+            events
+        }
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
             message.formatted = rmc_core::markdown_html(&body);
             message.body = body;
@@ -913,6 +978,41 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             room_id: Some(room_id),
         } => demo.watch(room_id),
         Command::ChangeRoom { room_id, change } => demo.change_room(room_id, change),
+        Command::StartDirect { .. } | Command::CreateRoom(_) | Command::JoinRoom { .. } => {
+            vec![CoreEvent::NewChatFinished(Err(
+                "Im Demo-Betrieb nicht möglich".into(),
+            ))]
+        }
+        Command::SearchUsers { query } => vec![CoreEvent::UserResults {
+            query,
+            result: Ok(Vec::new()),
+        }],
+        Command::LoadWidgets { room_id } => vec![demo_widgets(room_id)],
+        Command::AddWidget { room_id, .. } | Command::RemoveWidget { room_id, .. } => {
+            vec![demo_widgets(room_id)]
+        }
+        Command::StartWidget {
+            session, widget, ..
+        } => vec![CoreEvent::WidgetReady {
+            session,
+            url: widget.url,
+        }],
+        Command::WidgetLoaded { session } => vec![CoreEvent::WidgetCapabilities {
+            session,
+            items: vec!["Nachrichten dieses Raums lesen (m.room.message)".into()],
+        }, CoreEvent::WidgetMessage {
+            session,
+            message: r#"{"api":"toWidget","widgetId":"demo","requestId":"demo-1","action":"capabilities","data":{}}"#
+                .into(),
+        }],
+        Command::WidgetMessage { message, .. } => {
+            // Darauf prüft der Starttest: Die Seite hat geantwortet.
+            if message.contains("demo-1") {
+                eprintln!("widget-bridge-ok");
+            }
+            Vec::new()
+        }
+        Command::AnswerWidgetCapabilities { .. } | Command::StopWidget { .. } => Vec::new(),
         Command::WatchRoom { room_id: None }
         | Command::SendFile { .. }
         | Command::CloseRoom { .. }

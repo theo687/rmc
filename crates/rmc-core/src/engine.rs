@@ -21,7 +21,7 @@ use crate::timeline::OpenRoom;
 use crate::{
     Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
 };
-use crate::{notify, search};
+use crate::{new_chat, notify, search, widgets};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -50,6 +50,9 @@ struct Active {
     watched: Option<AbortHandle>,
     /// Weckt die Beobachtung nach eigenen Änderungen.
     stale: Arc<Stale>,
+    /// Laufende Personensuche.
+    user_search: Option<AbortHandle>,
+    widgets: widgets::Sessions,
     /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
     tasks: JoinSet<()>,
 }
@@ -57,6 +60,7 @@ struct Active {
 impl Active {
     async fn stop(mut self) -> Client {
         self.tasks.shutdown().await;
+        self.widgets = widgets::Sessions::default();
         self.open_rooms.clear();
         self.sync.stop().await;
         self.client
@@ -328,6 +332,8 @@ async fn activate(
         notifications,
         watched: None,
         stale: Arc::default(),
+        user_search: None,
+        widgets: widgets::Sessions::default(),
         tasks,
     })
 }
@@ -415,6 +421,16 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 .send_text(body, reply_to)
                 .await?;
         }
+        Command::SendSpecial {
+            room_id,
+            kind,
+            body,
+            reply_to,
+        } => {
+            open_room(session, &room_id)?
+                .send_special(kind, body, reply_to)
+                .await?;
+        }
         Command::EditText { room_id, key, body } => {
             open_room(session, &room_id)?.edit_text(&key, body).await?;
         }
@@ -438,6 +454,35 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                     report(&events, "Einladung nicht angenommen", error);
                 }
             });
+        }
+        Command::StartDirect { user_id } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::direct(client, user_id, events.clone()));
+        }
+        Command::CreateRoom(request) => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::create(client, request, events.clone()));
+        }
+        Command::JoinRoom { target } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::join(client, target, events.clone()));
+        }
+        Command::SearchUsers { query } => {
+            if let Some(previous) = session.user_search.take() {
+                previous.abort();
+            }
+            let client = session.client.clone();
+            session.user_search = Some(session.tasks.spawn(new_chat::search_users(
+                client,
+                query,
+                events.clone(),
+            )));
         }
         Command::LeaveRoom { room_id } => {
             let room = known_room(&session.client, &room_id)?;
@@ -513,6 +558,46 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 events.clone(),
             ));
         }
+        Command::LoadWidgets { room_id } => {
+            let room = known_room(&session.client, &room_id)?;
+            session.tasks.spawn(widgets::load(room, events.clone()));
+        }
+        Command::AddWidget { room_id, name, url } => {
+            let room = known_room(&session.client, &room_id)?;
+            session
+                .tasks
+                .spawn(widgets::add(room, name, url, events.clone()));
+        }
+        Command::RemoveWidget { room_id, widget_id } => {
+            let room = known_room(&session.client, &room_id)?;
+            session
+                .tasks
+                .spawn(widgets::remove(room, widget_id, events.clone()));
+        }
+        Command::StartWidget {
+            session: id,
+            room_id,
+            widget,
+            dark,
+        } => {
+            let room = known_room(&session.client, &room_id)?;
+            session
+                .widgets
+                .start(id, room, widget, dark, &mut session.tasks, events.clone())?;
+        }
+        Command::WidgetLoaded { session: id } => {
+            session
+                .widgets
+                .loaded(id, &mut session.tasks, events.clone());
+        }
+        Command::WidgetMessage {
+            session: id,
+            message,
+        } => session.widgets.message(id, message),
+        Command::AnswerWidgetCapabilities { session: id, allow } => {
+            session.widgets.answer(id, allow)?;
+        }
+        Command::StopWidget { session: id } => session.widgets.stop(id),
         Command::RequestVerification => {
             let request = crypto::request(&session.client).await?;
             session.tasks.spawn(crypto::drive(
