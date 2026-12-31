@@ -272,6 +272,7 @@ fn send(view: &View, body: &str, reply_to: Option<String>) -> Option<Command> {
 
 fn handle(view: &mut View, event: CoreEvent) {
     match event {
+        CoreEvent::Joined { room_id } => println!("* Beigetreten: {room_id}"),
         CoreEvent::Session(state) => println!("* Sitzung: {state:?}"),
         CoreEvent::Sync(state) => println!("* Sync: {state:?}"),
         CoreEvent::RoomList(diffs) => {

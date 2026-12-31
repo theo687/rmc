@@ -14,6 +14,7 @@ mod room_settings;
 mod rooms;
 mod search;
 mod settings;
+mod slash;
 mod spaces;
 pub mod state;
 mod theme;

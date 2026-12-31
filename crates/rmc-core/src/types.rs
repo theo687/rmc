@@ -51,6 +51,17 @@ pub enum Command {
         /// `TimelineItem::key` der beantworteten Nachricht.
         reply_to: Option<String>,
     },
+    /// Nachricht, die ein `/`-Befehl erzeugt hat.
+    SendSpecial {
+        room_id: String,
+        kind: TextKind,
+        body: String,
+        reply_to: Option<String>,
+    },
+    /// Raum per ID oder Alias beitreten; Antwort ist `CoreEvent::Joined`.
+    JoinRoom {
+        target: String,
+    },
     /// Eigene Textnachricht ändern. `key` ist `TimelineItem::key`.
     EditText {
         room_id: String,
@@ -151,6 +162,20 @@ impl fmt::Debug for Command {
                 .finish_non_exhaustive(),
             Self::RestoreSession => f.write_str("RestoreSession"),
             Self::Logout => f.write_str("Logout"),
+            Self::SendSpecial {
+                room_id,
+                kind,
+                reply_to,
+                ..
+            } => f
+                .debug_struct("SendSpecial")
+                .field("room_id", room_id)
+                .field("kind", kind)
+                .field("reply_to", reply_to)
+                .finish_non_exhaustive(),
+            Self::JoinRoom { target } => {
+                f.debug_struct("JoinRoom").field("target", target).finish()
+            }
             Self::OpenRoom { room_id } => f
                 .debug_struct("OpenRoom")
                 .field("room_id", room_id)
@@ -256,6 +281,10 @@ pub enum CoreEvent {
     },
     Error {
         message: String,
+    },
+    /// `JoinRoom` war erfolgreich.
+    Joined {
+        room_id: String,
     },
     /// Vollständiger Stand der Spaces, ersetzt den vorherigen.
     Spaces(Vec<Space>),
@@ -454,6 +483,17 @@ pub struct RoomSummary {
     pub is_favourite: bool,
 }
 
+/// Art einer Nachricht, die nicht als Markdown-Text rausgeht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextKind {
+    /// `m.emote`, „* Anna winkt“.
+    Emote,
+    /// Ohne Formatierung und Erwähnungen.
+    Plain,
+    /// Verdeckt, bis man darauf klickt.
+    Spoiler,
+}
+
 /// Wovon ein Raum benachrichtigt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationMode {
@@ -479,6 +519,8 @@ pub enum RoomChange {
     Invite(String),
     /// Mitglied entfernen oder dessen Einladung zurückziehen.
     Remove(String),
+    Ban(String),
+    Unban(String),
     /// Lässt sich nicht rückgängig machen.
     EnableEncryption,
 }
@@ -577,6 +619,8 @@ pub struct Message {
     pub timestamp_ms: u64,
     pub is_own: bool,
     pub edited: bool,
+    /// Aktion in der dritten Person (`/me`).
+    pub emote: bool,
     /// `EditText` ist für diese Nachricht möglich.
     pub editable: bool,
     pub send_state: SendState,
