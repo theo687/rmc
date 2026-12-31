@@ -28,6 +28,20 @@ pub(crate) fn message_content(
     content.add_mentions(Mentions::with_user_ids(mentioned))
 }
 
+/// Klartext eines Spoilers: Er darf in Vorschauen und Benachrichtigungen nichts
+/// verraten.
+pub(crate) const SPOILER_BODY: &str = "[Spoiler]";
+
+pub(crate) fn spoiler(text: &str) -> RoomMessageEventContentWithoutRelation {
+    let mut escaped = String::new();
+    html::push_html(&mut escaped, std::iter::once(Event::Text(text.into())));
+    let formatted = format!(
+        "<span data-mx-spoiler>{}</span>",
+        escaped.replace('\n', "<br>")
+    );
+    RoomMessageEventContentWithoutRelation::text_html(SPOILER_BODY, formatted)
+}
+
 /// HTML zu `source`, falls das Markdown darin etwas verändert.
 pub fn markdown_html(source: &str) -> Option<String> {
     convert(source, &Directory::default()).0

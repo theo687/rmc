@@ -12,7 +12,9 @@ use gpui_kit::component::{
     message_scroller::MessageScrollerState,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use rmc_core::{Command, CoreEvent, RoomSummary, SessionState, Space, SyncState};
+use rmc_core::{
+    Command, CoreEvent, RoomSummary, SessionState, Slash, Space, SyncState, parse_slash,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
@@ -22,10 +24,12 @@ use crate::{
     crypto::CryptoState,
     new_chat::{NewChat, Person},
     room_settings::RoomSettings,
+    room_widgets::{WidgetMemory, WidgetPanel},
     rooms::RoomFilter,
     search::MessageSearch,
     settings::ProfileEdit,
     settings::Settings,
+    slash::SlashMenu,
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
     timeline::ENTRY_DURATION,
@@ -36,6 +40,8 @@ use crate::{
 const WINDOW_ICON: &[u8] = include_bytes!("../assets/app-icon.png");
 /// Kennung für Fensterverwaltung und Startmenü.
 const APP_ID: &str = "rust-matrix-client";
+/// Name in Titelleiste und Benachrichtigungen.
+pub(crate) const APP_NAME: &str = "Matrix";
 /// So lange bleibt eine Erfolgsmeldung stehen.
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -97,6 +103,8 @@ pub(crate) struct AppView {
     pub confirm_delete: Option<DeleteTarget>,
     pub thumbnails: Thumbnails,
     pub avatars: Avatars,
+    #[cfg(windows)]
+    title_bar: crate::windows_shell::TitleBar,
     /// Anzeigename und Bild des eigenen Kontos.
     pub profile: (Option<String>, Option<String>),
     /// Kurze Erfolgsmeldung, etwa nach dem Speichern.
@@ -118,6 +126,7 @@ pub(crate) struct AppView {
     pub composer: Entity<TextareaState>,
     /// Ob die Senden-Schaltfläche gerade nichts zu senden hätte.
     composer_empty: bool,
+    pub slash: SlashMenu,
     /// Verschlüsselung, zu der der Platzhalter im Eingabefeld gerade passt.
     pub composer_encrypted: Option<bool>,
     /// Hält den Fokus, wenn kein Feld ihn hat, damit Esc ankommt.
@@ -134,6 +143,11 @@ pub(crate) struct AppView {
     pub profile_edit: Option<ProfileEdit>,
     /// Einstellungen des offenen Raums; liegen über der Unterhaltung.
     pub room_settings: Option<RoomSettings>,
+    /// Widgets des offenen Raums; liegen über der Unterhaltung.
+    pub widgets: Option<WidgetPanel>,
+    pub widget_memory: WidgetMemory,
+    /// Der Starttest öffnet von selbst ein Widget.
+    widget_demo: bool,
     /// In schmalen Fenstern ausgeklappte Raumliste.
     pub side_open: bool,
     /// Menü in der Kopfzeile des Raums.
@@ -183,8 +197,10 @@ impl AppView {
             }),
             // Auch gesetzter Text (Bearbeiten) zählt, deshalb kein `InputEvent`.
             cx.observe(&composer, |this, composer, cx| {
-                let empty = composer.read(cx).value().trim().is_empty();
-                if empty != this.composer_empty {
+                let value = composer.read(cx).value();
+                let empty = value.trim().is_empty();
+                let typed = this.slash.typed(&value);
+                if typed || empty != this.composer_empty {
                     this.composer_empty = empty;
                     cx.notify();
                 }
@@ -237,6 +253,8 @@ impl AppView {
             confirm_delete: None,
             thumbnails: Thumbnails::default(),
             avatars: Avatars::default(),
+            #[cfg(windows)]
+            title_bar: Default::default(),
             profile: (None, None),
             notice: None,
             open: OpenRooms::default(),
@@ -252,6 +270,7 @@ impl AppView {
             message_query,
             composer,
             composer_empty: true,
+            slash: SlashMenu::default(),
             composer_encrypted: None,
             view_focus: cx.focus_handle(),
             rooms_scroll: UniformListScrollHandle::new(),
@@ -263,6 +282,9 @@ impl AppView {
             show_settings: false,
             profile_edit: None,
             room_settings: None,
+            widgets: None,
+            widget_memory: WidgetMemory::default(),
+            widget_demo: false,
             side_open: false,
             room_menu: false,
             login_incomplete: false,
@@ -297,6 +319,8 @@ impl AppView {
                     self.confirm_delete = None;
                     self.show_settings = false;
                     self.room_settings = None;
+                    self.widgets = None;
+                    self.widget_memory = WidgetMemory::default();
                     self.message_search = None;
                     self.notice = None;
                     self.thumbnails.clear(cx);
@@ -394,6 +418,10 @@ impl AppView {
             CoreEvent::ProfileChanged { change, error } => {
                 self.profile_change_finished(change, error.as_deref(), cx);
             }
+            event @ (CoreEvent::Widgets { .. }
+            | CoreEvent::WidgetReady { .. }
+            | CoreEvent::WidgetMessage { .. }
+            | CoreEvent::WidgetCapabilities { .. }) => self.widget_event(event, cx),
             CoreEvent::Spaces(spaces) => {
                 if !spaces.iter().any(|s| Some(&s.id) == self.space.as_ref()) {
                     self.space = None;
@@ -440,6 +468,10 @@ impl AppView {
         self.message_search = None;
         self.show_settings = false;
         self.close_room_settings();
+        // Derselbe Raum: das Widget darf weiterlaufen.
+        if self.open.active() != Some(room_id.as_str()) {
+            self.close_widgets();
+        }
         self.side_open = false;
         self.room_menu = false;
         if self.open.active() == Some(room_id.as_str()) {
@@ -561,6 +593,8 @@ impl AppView {
         } else if self.show_settings {
             self.show_settings = false;
             cx.notify();
+        } else if self.widgets.is_some() {
+            self.escape_widgets(window, cx);
         } else if self.room_settings.is_some() {
             self.close_room_settings();
             self.focus_view(window, cx);
@@ -599,16 +633,49 @@ impl AppView {
             self.cancel_edit(window, cx);
             return;
         }
-        let reply_to = self.reply_to.take().map(|reply| reply.key);
-        (self.send)(Command::SendText {
-            room_id,
-            body,
-            reply_to,
-        });
+        // Ein unbrauchbarer Befehl bleibt zum Verbessern stehen.
+        let slash = match parse_slash(&body) {
+            Ok(slash) => slash,
+            Err(problem) => {
+                self.error = Some(problem.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.error = None;
+        let sends_message = matches!(slash, Slash::Markdown(_) | Slash::Text { .. });
+        // Nur Nachrichten verbrauchen das Antwortziel.
+        let reply_to = if sends_message {
+            self.reply_to.take().map(|reply| reply.key)
+        } else {
+            None
+        };
+        match slash {
+            Slash::Markdown(body) => (self.send)(Command::SendText {
+                room_id,
+                body,
+                reply_to,
+            }),
+            Slash::Text { kind, body } => (self.send)(Command::SendSpecial {
+                room_id,
+                kind,
+                body,
+                reply_to,
+            }),
+            Slash::Room(change) => (self.send)(Command::ChangeRoom { room_id, change }),
+            Slash::Profile(change) => (self.send)(Command::ChangeProfile { change }),
+            Slash::Join(target) => (self.send)(Command::JoinRoom { target }),
+            Slash::Leave => {
+                self.confirm_leave = true;
+                self.focus_view(window, cx);
+            }
+        }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.scroller
-            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        if sends_message {
+            self.scroller
+                .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        }
         cx.notify();
     }
 
@@ -826,6 +893,9 @@ impl AppView {
         if self.show_settings {
             return self.render_settings(window, cx);
         }
+        if let Some(panel) = &self.widgets {
+            return self.render_widgets(panel, window, cx);
+        }
         if let Some(settings) = &self.room_settings {
             return self.render_room_settings(settings, window, cx);
         }
@@ -870,7 +940,14 @@ impl Render for AppView {
         } else {
             self.render_login(window, cx).into_any_element()
         };
+        let dialog = self.dialog(window, cx);
+        // Einstellungen ersetzen die Seite, der Rest läge unter der Webansicht.
+        let covered =
+            self.show_settings || self.side_open || self.error.is_some() || dialog.is_some();
+        self.update_widget_visibility(covered, cx);
         let c = colors(cx);
+        #[cfg(windows)]
+        self.title_bar.paint(window, c.dark, c.chat, c.text);
         div()
             .size_full()
             .relative()
@@ -886,7 +963,7 @@ impl Render for AppView {
             // Ohne Fläche: Klicks sollen den Fokus nicht hierher ziehen.
             .child(div().absolute().size_0().track_focus(&self.view_focus))
             .child(content)
-            .children(self.dialog(window, cx))
+            .children(dialog)
             .children(self.toasts(cx))
     }
 }
@@ -914,6 +991,14 @@ pub fn run(
                 .as_deref()
                 .map(Settings::load)
                 .unwrap_or_default();
+            #[cfg(windows)]
+            {
+                cx.set_app_identity(APP_ID, APP_NAME);
+                // Die Demo ohne Einstellungen schreibt nichts auf die Platte.
+                if let Some(data_dir) = settings_path.as_deref().and_then(|path| path.parent()) {
+                    crate::windows_shell::register_icon(APP_ID, data_dir, WINDOW_ICON);
+                }
+            }
             theme::install_fonts(cx);
             theme::apply(settings.theme, settings.is_dark(cx.window_appearance()), cx);
             cx.on_window_closed(|cx, _| {
@@ -933,13 +1018,16 @@ pub fn run(
                 window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(720.)), cx)),
                 window_min_size: Some(size(px(720.), px(480.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Matrix".into()),
+                    title: Some(APP_NAME.into()),
                     ..Default::default()
                 }),
                 app_id: Some(APP_ID.into()),
                 icon: window_icon(),
                 ..Default::default()
             };
+            // Nur im Demo-Betrieb, damit der Starttest die Widget-Brücke prüft.
+            let widget_demo =
+                settings_path.is_none() && std::env::var_os("RMC_DEMO_WIDGET").is_some();
             let window = gpui_kit::open_window(options, cx, {
                 let send = send.clone();
                 move |window, cx| {
@@ -955,6 +1043,7 @@ pub fn run(
                         return;
                     }
                 };
+                view.update(cx, |view, _| view.widget_demo = widget_demo);
                 send(Command::RestoreSession);
                 while let Some(event) = events.recv().await {
                     view.update(cx, |view, cx| view.handle_event(event, cx));
@@ -965,6 +1054,10 @@ pub fn run(
                             view.follow_new_room(window, cx);
                             view.refresh_room_fields(window, cx);
                             view.refresh_profile_field(window, cx);
+                            if view.widget_demo {
+                                view.run_widget_demo(window, cx);
+                            }
+                            view.attach_widget_page(window, cx);
                         });
                     });
                 }

@@ -26,7 +26,7 @@ use crate::{
 const PREFETCH_ROWS: usize = 10;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 /// Breiter werden Nachrichten auf großen Bildschirmen schlecht lesbar.
-const CONTENT_WIDTH: Pixels = px(880.);
+pub(crate) const CONTENT_WIDTH: Pixels = px(880.);
 const BUBBLE_WIDTH: Pixels = px(540.);
 /// Einblenden einer neuen Nachricht, die einzige Bewegung der Oberfläche.
 pub(crate) const ENTRY_DURATION: Duration = Duration::from_millis(220);
@@ -235,6 +235,12 @@ impl AppView {
                         ),
                     )
                     .child(
+                        icon_button("room-widgets", Glyph::Widgets, px(44.), "Widgets", cx)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_widgets(window, cx)),
+                            ),
+                    )
+                    .child(
                         icon_button("room-menu", Glyph::More, px(44.), "Weitere Aktionen", cx)
                             .aria_expanded(self.room_menu)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -386,6 +392,7 @@ impl AppView {
 
     fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let context = self.composer_context(cx);
+        let commands = self.slash_popup(cx);
         let c = colors(cx);
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let ready = self.can_send();
@@ -445,7 +452,7 @@ impl AppView {
             .pb_4()
             .flex()
             .justify_center()
-            .child(field)
+            .child(self.slash_keys(field, cx).children(commands))
     }
 
     fn render_item(&mut self, ix: usize, direct: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -710,6 +717,12 @@ impl AppView {
                 }])
             })
             .children(sender)
+            .children(message.emote.then(|| {
+                div()
+                    .type_scale(TEXT_SMALL)
+                    .text_color(own_or(own, c.meta_out, c.muted))
+                    .child(format!("* {}", message.sender_name))
+            }))
             .children(quote)
             .children(attachment)
             .children(body)
