@@ -58,10 +58,6 @@ pub enum Command {
         body: String,
         reply_to: Option<String>,
     },
-    /// Raum per ID oder Alias beitreten; Antwort ist `CoreEvent::Joined`.
-    JoinRoom {
-        target: String,
-    },
     /// Eigene Textnachricht ändern. `key` ist `TimelineItem::key`.
     EditText {
         room_id: String,
@@ -73,6 +69,8 @@ pub enum Command {
     DeleteMessage {
         room_id: String,
         key: String,
+        /// Sichtbar für alle im Raum.
+        reason: Option<String>,
     },
     /// Eigene Reaktion setzen oder, falls vorhanden, zurücknehmen.
     ToggleReaction {
@@ -84,6 +82,23 @@ pub enum Command {
     /// Einladung annehmen.
     AcceptInvite {
         room_id: String,
+    },
+    /// Direktnachricht mit der Person öffnen oder anlegen; Antwort ist
+    /// `CoreEvent::NewChatFinished`.
+    StartDirect {
+        user_id: String,
+    },
+    /// Raum anlegen; Antwort ist `CoreEvent::NewChatFinished`.
+    CreateRoom(NewRoomRequest),
+    /// Raum oder Space über Adresse, ID oder Einladungslink betreten; Antwort
+    /// ist `CoreEvent::NewChatFinished`.
+    JoinRoom {
+        target: String,
+    },
+    /// Personen im Verzeichnis des Servers suchen; Antwort ist
+    /// `CoreEvent::UserResults`. Eine neue Suche bricht die alte ab.
+    SearchUsers {
+        query: String,
     },
     /// Raum verlassen oder Einladung ablehnen.
     LeaveRoom {
@@ -104,6 +119,15 @@ pub enum Command {
     SendFile {
         room_id: String,
         path: PathBuf,
+        /// Untertext, wie bei Textnachrichten als Markdown gedeutet.
+        caption: Option<String>,
+        /// `TimelineItem::key` der beantworteten Nachricht.
+        reply_to: Option<String>,
+    },
+    /// Bild einer Nachricht im Original laden; Antwort ist `CoreEvent::Image`.
+    FetchImage {
+        room_id: String,
+        key: String,
     },
     /// Nachrichten suchen, optional nur in einem Raum. Antwort ist
     /// `CoreEvent::SearchResults`.
@@ -173,6 +197,8 @@ pub enum Command {
     RequestVerification,
     /// Eine eingehende Anfrage annehmen.
     AcceptVerification,
+    /// Den Emoji-Vergleich nach `AcceptVerification` selbst starten.
+    CompareEmojis,
     /// Die Emojis stimmen überein.
     ConfirmVerification,
     /// Verifizierung abbrechen (auch bei abweichenden Emojis).
@@ -237,11 +263,11 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
-            Self::DeleteMessage { room_id, key } => f
+            Self::DeleteMessage { room_id, key, .. } => f
                 .debug_struct("DeleteMessage")
                 .field("room_id", room_id)
                 .field("key", key)
-                .finish(),
+                .finish_non_exhaustive(),
             Self::ToggleReaction { room_id, key, .. } => f
                 .debug_struct("ToggleReaction")
                 .field("room_id", room_id)
@@ -251,6 +277,12 @@ impl fmt::Debug for Command {
                 .debug_struct("AcceptInvite")
                 .field("room_id", room_id)
                 .finish(),
+            Self::StartDirect { user_id } => f
+                .debug_struct("StartDirect")
+                .field("user_id", user_id)
+                .finish(),
+            Self::CreateRoom(_) => f.write_str("CreateRoom"),
+            Self::SearchUsers { .. } => f.write_str("SearchUsers"),
             Self::LeaveRoom { room_id } => f
                 .debug_struct("LeaveRoom")
                 .field("room_id", room_id)
@@ -265,6 +297,11 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
+            Self::FetchImage { room_id, key } => f
+                .debug_struct("FetchImage")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish(),
             Self::SendFile { room_id, .. } => f
                 .debug_struct("SendFile")
                 .field("room_id", room_id)
@@ -320,6 +357,7 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::RequestVerification => f.write_str("RequestVerification"),
             Self::AcceptVerification => f.write_str("AcceptVerification"),
+            Self::CompareEmojis => f.write_str("CompareEmojis"),
             Self::ConfirmVerification => f.write_str("ConfirmVerification"),
             Self::CancelVerification => f.write_str("CancelVerification"),
             Self::Recover { .. } => f.write_str("Recover"),
@@ -356,14 +394,16 @@ pub enum CoreEvent {
     Error {
         message: String,
     },
-    /// `JoinRoom` war erfolgreich.
-    Joined {
-        room_id: String,
-    },
     /// Vollständiger Stand der Spaces, ersetzt den vorherigen.
     Spaces(Vec<Space>),
     /// `data` sind die Bytes einer Bilddatei; `None`, wenn es keine Vorschau gibt.
     Thumbnail {
+        room_id: String,
+        key: String,
+        data: Option<Arc<Vec<u8>>>,
+    },
+    /// Bild im Original; `None`, wenn es nicht geladen werden konnte.
+    Image {
         room_id: String,
         key: String,
         data: Option<Arc<Vec<u8>>>,
@@ -413,6 +453,14 @@ pub enum CoreEvent {
         change: ProfileChange,
         /// Grund, falls es nicht geklappt hat.
         error: Option<String>,
+    },
+    /// Ausgang von `StartDirect`, `CreateRoom` und `JoinRoom`; im Fehlerfall
+    /// mit dem Grund.
+    NewChatFinished(Result<NewRoom, String>),
+    /// Ausgang von `SearchUsers`.
+    UserResults {
+        query: String,
+        result: Result<Vec<UserHit>, String>,
     },
     /// Antwort auf `LoadWidgets`, auch nach `AddWidget` und `RemoveWidget`.
     Widgets {
@@ -484,6 +532,9 @@ pub enum VerificationState {
         /// `true`: ein anderes Gerät fragt an, `AcceptVerification` erwartet.
         incoming: bool,
     },
+    /// Die eingehende Anfrage ist angenommen. Den Emoji-Vergleich startet das
+    /// andere Gerät oder `CompareEmojis`.
+    Accepted,
     /// Vergleichen, dann `ConfirmVerification` oder `CancelVerification`.
     Emojis(Vec<Emoji>),
     Done,
@@ -594,6 +645,36 @@ pub struct RoomSummary {
     pub is_invite: bool,
     /// Trägt die Markierung `m.favourite`.
     pub is_favourite: bool,
+}
+
+/// Angaben für einen neuen Raum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRoomRequest {
+    pub name: String,
+    /// Leer: ohne Thema.
+    pub topic: String,
+    /// Jede Person mit Adresse oder ID darf beitreten.
+    pub public: bool,
+    /// Nur für private Räume; öffentliche sind nie verschlüsselt.
+    pub encrypted: bool,
+    /// Gewünschte Adresse eines öffentlichen Raums, leer: keine.
+    pub alias: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRoom {
+    pub room_id: String,
+    /// Spaces stehen nicht in der Raumliste.
+    pub is_space: bool,
+}
+
+/// Treffer der Personensuche.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserHit {
+    pub user_id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
 }
 
 /// Art einer Nachricht, die nicht als Markdown-Text rausgeht.

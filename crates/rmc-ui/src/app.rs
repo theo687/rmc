@@ -22,6 +22,7 @@ use crate::{
     avatars::Avatars,
     background::{Backdrop, Background},
     crypto::CryptoState,
+    new_chat::{NewChat, Person},
     room_settings::RoomSettings,
     room_widgets::{WidgetMemory, WidgetPanel},
     rooms::RoomFilter,
@@ -32,6 +33,7 @@ use crate::{
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
     timeline::ENTRY_DURATION,
+    viewer::{Lightbox, Upload},
     widgets::{glyph, icon_button, overlay, panel, panel_corners},
 };
 
@@ -90,11 +92,23 @@ pub(crate) struct AppView {
     pub invite: Option<String>,
     /// Einladung, deren Beitritt läuft.
     pub joining: Option<String>,
+    /// Dialog „Neuer Chat“.
+    pub new_chat: Option<NewChat>,
+    /// Angeklickte Person.
+    pub person: Option<Person>,
+    /// Neuer Raum, der geöffnet wird, sobald er in der Liste steht.
+    pub pending_room: Option<String>,
     pub confirm_leave: bool,
     pub confirm_logout: bool,
     /// Nachricht, deren Löschen noch bestätigt werden muss.
     pub confirm_delete: Option<DeleteTarget>,
+    /// Freiwilliger Grund im Löschdialog.
+    pub delete_reason: Entity<InputState>,
     pub thumbnails: Thumbnails,
+    /// Groß geöffnetes Bild.
+    pub lightbox: Option<Lightbox>,
+    /// Ausgewählte Dateien, die noch nicht gesendet sind.
+    pub upload: Option<Upload>,
     pub avatars: Avatars,
     #[cfg(windows)]
     title_bar: crate::windows_shell::TitleBar,
@@ -120,8 +134,6 @@ pub(crate) struct AppView {
     /// Ob die Senden-Schaltfläche gerade nichts zu senden hätte.
     composer_empty: bool,
     pub slash: SlashMenu,
-    /// Gerade beigetretener Raum, der sich öffnet, sobald er in der Liste steht.
-    pub pending_open: Option<String>,
     /// Verschlüsselung, zu der der Platzhalter im Eingabefeld gerade passt.
     pub composer_encrypted: Option<bool>,
     /// Hält den Fokus, wenn kein Feld ihn hat, damit Esc ankommt.
@@ -181,6 +193,8 @@ impl AppView {
                 .placeholder("Nachricht")
         });
         let recovery_input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let delete_reason =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Für alle im Raum sichtbar"));
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
 
@@ -215,6 +229,11 @@ impl AppView {
                     this.recover(window, cx);
                 }
             }),
+            cx.subscribe_in(&delete_reason, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.delete_message(window, cx);
+                }
+            }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => this.submit_search(window, cx),
@@ -240,10 +259,16 @@ impl AppView {
             filter: RoomFilter::All,
             invite: None,
             joining: None,
+            new_chat: None,
+            person: None,
+            pending_room: None,
             confirm_leave: false,
             confirm_logout: false,
             confirm_delete: None,
+            delete_reason,
             thumbnails: Thumbnails::default(),
+            lightbox: None,
+            upload: None,
             avatars: Avatars::default(),
             #[cfg(windows)]
             title_bar: Default::default(),
@@ -263,7 +288,6 @@ impl AppView {
             composer,
             composer_empty: true,
             slash: SlashMenu::default(),
-            pending_open: None,
             composer_encrypted: None,
             view_focus: cx.focus_handle(),
             rooms_scroll: UniformListScrollHandle::new(),
@@ -301,10 +325,12 @@ impl AppView {
                     self.filter = RoomFilter::All;
                     self.invite = None;
                     self.joining = None;
-                    self.pending_open = None;
                     self.side_open = false;
                     self.room_menu = false;
                     self.fresh = None;
+                    self.new_chat = None;
+                    self.person = None;
+                    self.pending_room = None;
                     self.confirm_leave = false;
                     self.confirm_logout = false;
                     self.confirm_delete = None;
@@ -314,6 +340,8 @@ impl AppView {
                     self.widget_memory = WidgetMemory::default();
                     self.message_search = None;
                     self.notice = None;
+                    self.close_lightbox(cx);
+                    self.cancel_upload(cx);
                     self.thumbnails.clear(cx);
                     self.avatars.clear(cx);
                     self.profile = (None, None);
@@ -369,6 +397,10 @@ impl AppView {
                     timeline.delete_others = delete_others;
                 }
             }
+            CoreEvent::NewChatFinished(result) => self.new_chat_finished(result, cx),
+            CoreEvent::UserResults { query, result } => {
+                self.show_user_results(&query, result, cx);
+            }
             CoreEvent::RoomDetails(details) => self.room_details_changed(details),
             CoreEvent::RoomMembers { room_id, members } => {
                 self.room_members_changed(&room_id, members, cx);
@@ -383,7 +415,6 @@ impl AppView {
                 // Sonst bliebe „Beitritt läuft…“ nach einem Fehler stehen.
                 self.joining = None;
             }
-            CoreEvent::Joined { room_id } => self.pending_open = Some(room_id),
             CoreEvent::Encryption {
                 device_verified,
                 recovery,
@@ -419,6 +450,7 @@ impl AppView {
             CoreEvent::Thumbnail { room_id, key, data } => {
                 self.thumbnails.fill(&room_id, &key, data);
             }
+            CoreEvent::Image { room_id, key, data } => self.image_loaded(&room_id, &key, data),
             CoreEvent::AttachmentSaved { path, .. } => {
                 self.show_notice(format!("Gespeichert: {}", path.display()).into(), cx);
             }
@@ -455,6 +487,11 @@ impl AppView {
     pub fn open_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.message_search = None;
         self.show_settings = false;
+        // Etwa nach einem Klick auf eine Benachrichtigung.
+        if self.open.active() != Some(room_id.as_str()) {
+            self.close_lightbox(cx);
+            self.cancel_upload(cx);
+        }
         self.close_room_settings();
         // Derselbe Raum: das Widget darf weiterlaufen.
         if self.open.active() != Some(room_id.as_str()) {
@@ -542,6 +579,8 @@ impl AppView {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         } else {
             self.crypto.prompt = None;
+            self.new_chat = None;
+            self.person = None;
             self.confirm_leave = false;
             self.confirm_logout = false;
             self.confirm_delete = None;
@@ -561,6 +600,8 @@ impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.crypto.entering_key
             || self.crypto.prompt.is_some()
+            || self.new_chat.is_some()
+            || self.person.is_some()
             || self.confirm_leave
             || self.confirm_logout
             || self.confirm_delete.is_some()
@@ -569,6 +610,12 @@ impl AppView {
             // Verifizierung und Wiederherstellungsschlüssel brauchen eine Antwort.
         } else if dialog {
             self.dismiss_dialog(window, cx);
+        } else if self.upload.is_some() {
+            self.cancel_upload(cx);
+            self.focus_view(window, cx);
+        } else if self.lightbox.is_some() {
+            self.close_lightbox(cx);
+            cx.notify();
         } else if self.room_menu || self.picking.is_some() || self.side_open {
             self.room_menu = false;
             self.picking = None;
@@ -726,19 +773,29 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn delete_message(
-        &mut self,
-        room_id: String,
-        key: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.confirm_delete = None;
+    /// Löscht die bestätigte Nachricht.
+    pub fn delete_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DeleteTarget {
+            room_id,
+            key,
+            unsent,
+            ..
+        }) = self.confirm_delete.take()
+        else {
+            return;
+        };
+        let reason = self.delete_reason.read(cx).value().trim().to_owned();
+        // Eine nie gesendete Nachricht wird ohne Grund verworfen.
+        let reason = Some(reason).filter(|reason| !unsent && !reason.is_empty());
         if self.editing.as_ref().is_some_and(|edit| edit.key == key) {
             self.cancel_edit(window, cx);
         }
         self.reply_to.take_if(|reply| reply.key == key);
-        (self.send)(Command::DeleteMessage { room_id, key });
+        (self.send)(Command::DeleteMessage {
+            room_id,
+            key,
+            reason,
+        });
         self.focus_view(window, cx);
     }
 
@@ -853,8 +910,10 @@ impl AppView {
             .or_else(|| self.prompt_dialog(cx))
             .or_else(|| self.logout_dialog(cx))
             .or_else(|| self.leave_dialog(cx))
-            .or_else(|| self.delete_dialog(cx))
-            .or_else(|| self.room_settings_dialog(cx))?;
+            .or_else(|| self.delete_dialog(window, cx))
+            .or_else(|| self.room_settings_dialog(cx))
+            .or_else(|| self.person_dialog(cx))
+            .or_else(|| self.new_chat_dialog(window, cx))?;
         Some(
             overlay(dialog.id("dialog-card").occlude(), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx))),
@@ -924,8 +983,12 @@ impl Render for AppView {
         };
         let dialog = self.dialog(window, cx);
         // Einstellungen ersetzen die Seite, der Rest läge unter der Webansicht.
-        let covered =
-            self.show_settings || self.side_open || self.error.is_some() || dialog.is_some();
+        let covered = self.show_settings
+            || self.side_open
+            || self.error.is_some()
+            || dialog.is_some()
+            || self.lightbox.is_some()
+            || self.upload.is_some();
         self.update_widget_visibility(covered, cx);
         let c = colors(cx);
         #[cfg(windows)]
@@ -945,6 +1008,7 @@ impl Render for AppView {
             // Ohne Fläche: Klicks sollen den Fokus nicht hierher ziehen.
             .child(div().absolute().size_0().track_focus(&self.view_focus))
             .child(content)
+            .children(self.media_overlay(cx))
             .children(dialog)
             .children(self.toasts(cx))
     }
@@ -1033,6 +1097,7 @@ pub fn run(
                     let _ = handle.update(cx, |_, window, cx| {
                         view.update(cx, |view, cx| {
                             view.follow_accepted_invite(window, cx);
+                            view.follow_new_room(window, cx);
                             view.refresh_room_fields(window, cx);
                             view.refresh_profile_field(window, cx);
                             if view.widget_demo {

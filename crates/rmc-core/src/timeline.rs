@@ -117,10 +117,31 @@ impl OpenRoom {
         });
     }
 
-    pub(crate) fn send_file(&self, path: PathBuf, events: Events) {
+    pub(crate) fn fetch_image(&self, key: String, events: Events) {
+        let timeline = self.timeline.clone();
+        let room_id = self.room_id.to_string();
+        self.spawn(async move {
+            let data = match media::view(&timeline, &key).await {
+                Ok(data) => Some(Arc::new(data)),
+                Err(error) => {
+                    report(&events, "Bild nicht geladen", format!("{error:#}"));
+                    None
+                }
+            };
+            emit(&events, CoreEvent::Image { room_id, key, data });
+        });
+    }
+
+    pub(crate) fn send_file(
+        &self,
+        path: PathBuf,
+        caption: Option<String>,
+        reply_to: Option<String>,
+        events: Events,
+    ) {
         let timeline = self.timeline.clone();
         self.spawn(async move {
-            if let Err(error) = media::send_file(&timeline, path).await {
+            if let Err(error) = media::send_file(&timeline, path, caption, reply_to).await {
                 report(&events, "Datei nicht gesendet", format!("{error:#}"));
             }
         });
@@ -212,12 +233,12 @@ impl OpenRoom {
     }
 
     /// Löscht eine Nachricht für alle; eine nicht gesendete wird verworfen.
-    pub(crate) async fn delete_message(&self, key: &str) -> Result<()> {
+    pub(crate) async fn delete_message(&self, key: &str, reason: Option<&str>) -> Result<()> {
         let event = self.event(key).await?;
         if !event.is_own() && !can_delete_others(self.timeline.room()).await {
             bail!("In diesem Raum darfst du nur eigene Nachrichten löschen");
         }
-        self.timeline.redact(&event.identifier(), None).await?;
+        self.timeline.redact(&event.identifier(), reason).await?;
         Ok(())
     }
 
@@ -481,6 +502,14 @@ fn notice(text: impl Into<String>) -> TimelineKind {
     TimelineKind::Notice { text: text.into() }
 }
 
+/// Platzhalter einer gelöschten Nachricht, mit dem Grund, falls einer angegeben ist.
+pub fn redacted_text(reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) => format!("Nachricht gelöscht: {reason}"),
+        None => "Nachricht gelöscht".into(),
+    }
+}
+
 /// Von den Zustandsereignissen erscheinen nur Änderungen der Mitgliedschaft;
 /// Raumeinstellungen und Profiländerungen würden den Verlauf zudecken.
 fn is_shown(event: &AnySyncTimelineEvent, rules: &RoomVersionRules) -> bool {
@@ -533,7 +562,7 @@ fn convert_event(
     };
     let (body, edited) = match &content.kind {
         MsgLikeKind::Message(message) => (message_text(message.msgtype()), message.is_edited()),
-        MsgLikeKind::Redacted => return notice("Nachricht gelöscht"),
+        MsgLikeKind::Redacted => return notice(redacted_text(event.redaction_reason())),
         MsgLikeKind::UnableToDecrypt(_) => {
             return notice(format!(
                 "Nachricht von {sender_name} kann nicht entschlüsselt werden"

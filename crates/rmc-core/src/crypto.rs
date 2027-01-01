@@ -45,6 +45,11 @@ impl Flow {
         Ok(())
     }
 
+    pub(crate) async fn compare(&self) -> Result<()> {
+        self.request()?.start_sas().await?;
+        Ok(())
+    }
+
     pub(crate) async fn confirm(&self) -> Result<()> {
         let sas = self.lock().sas.clone();
         sas.ok_or_else(|| anyhow!("noch keine Emojis zum Bestätigen"))?
@@ -122,14 +127,15 @@ pub(crate) async fn drive(flow: Flow, request: VerificationRequest, events: Even
             VerificationRequestState::Requested {
                 other_device_data, ..
             } => send(requested(other_device_data.device_id().to_string())),
-            VerificationRequestState::Ready { .. } => {
-                // Wer angefragt hat, startet den Emoji-Vergleich.
-                if request.we_started()
-                    && let Err(error) = request.start_sas().await
-                {
+            // Wer angefragt hat, startet den Emoji-Vergleich.
+            VerificationRequestState::Ready { .. } if request.we_started() => {
+                if let Err(error) = request.start_sas().await {
                     report(&events, "Verifizierung", error);
                 }
             }
+            // Manche Clients warten hier auf einen weiteren Klick. Ohne
+            // Rückmeldung sähe „Annehmen“ wirkungslos aus.
+            VerificationRequestState::Ready { .. } => send(VerificationState::Accepted),
             VerificationRequestState::Transitioned {
                 verification: Verification::SasV1(sas),
             } => {
@@ -162,10 +168,11 @@ async fn compare(sas: SasVerification, events: &Events) {
     while let Some(state) = states.next().await {
         let send = |state| emit(events, CoreEvent::Verification(state));
         match state {
+            // Nur der Empfänger von `m.key.verification.start` sieht `Started`.
+            // `we_started` taugt dafür nicht: es meint die Anfrage, und den
+            // Vergleich kann auch die angefragte Seite starten.
             SasState::Started { .. } => {
-                if !sas.we_started()
-                    && let Err(error) = sas.accept().await
-                {
+                if let Err(error) = sas.accept().await {
                     report(events, "Verifizierung", error);
                 }
             }

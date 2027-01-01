@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::notification_settings::NotificationSettings;
-use matrix_sdk::ruma::{RoomId, RoomOrAliasId};
+use matrix_sdk::ruma::RoomId;
 use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::broadcast::error::RecvError;
@@ -21,7 +21,7 @@ use crate::timeline::OpenRoom;
 use crate::{
     Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
 };
-use crate::{notify, search, widgets};
+use crate::{new_chat, notify, search, widgets};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -50,6 +50,8 @@ struct Active {
     watched: Option<AbortHandle>,
     /// Weckt die Beobachtung nach eigenen Änderungen.
     stale: Arc<Stale>,
+    /// Laufende Personensuche.
+    user_search: Option<AbortHandle>,
     widgets: widgets::Sessions,
     /// Hintergrundaufgaben; werden beim Verwerfen abgebrochen.
     tasks: JoinSet<()>,
@@ -330,6 +332,7 @@ async fn activate(
         notifications,
         watched: None,
         stale: Arc::default(),
+        user_search: None,
         widgets: widgets::Sessions::default(),
         tasks,
     })
@@ -428,28 +431,17 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 .send_special(kind, body, reply_to)
                 .await?;
         }
-        Command::JoinRoom { target } => {
-            let id = RoomOrAliasId::parse(&target)
-                .with_context(|| format!("„{target}“ ist kein gültiger Raum"))?;
-            let client = session.client.clone();
-            let events = events.clone();
-            session.tasks.spawn(async move {
-                match client.join_room_by_id_or_alias(&id, &[]).await {
-                    Ok(room) => emit(
-                        &events,
-                        CoreEvent::Joined {
-                            room_id: room.room_id().to_string(),
-                        },
-                    ),
-                    Err(error) => report(&events, "Beitritt nicht möglich", error),
-                }
-            });
-        }
         Command::EditText { room_id, key, body } => {
             open_room(session, &room_id)?.edit_text(&key, body).await?;
         }
-        Command::DeleteMessage { room_id, key } => {
-            open_room(session, &room_id)?.delete_message(&key).await?;
+        Command::DeleteMessage {
+            room_id,
+            key,
+            reason,
+        } => {
+            open_room(session, &room_id)?
+                .delete_message(&key, reason.as_deref())
+                .await?;
         }
         Command::ToggleReaction {
             room_id,
@@ -468,6 +460,35 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                     report(&events, "Einladung nicht angenommen", error);
                 }
             });
+        }
+        Command::StartDirect { user_id } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::direct(client, user_id, events.clone()));
+        }
+        Command::CreateRoom(request) => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::create(client, request, events.clone()));
+        }
+        Command::JoinRoom { target } => {
+            let client = session.client.clone();
+            session
+                .tasks
+                .spawn(new_chat::join(client, target, events.clone()));
+        }
+        Command::SearchUsers { query } => {
+            if let Some(previous) = session.user_search.take() {
+                previous.abort();
+            }
+            let client = session.client.clone();
+            session.user_search = Some(session.tasks.spawn(new_chat::search_users(
+                client,
+                query,
+                events.clone(),
+            )));
         }
         Command::LeaveRoom { room_id } => {
             let room = known_room(&session.client, &room_id)?;
@@ -490,8 +511,16 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
         Command::SaveAttachment { room_id, key, path } => {
             open_room(session, &room_id)?.save_attachment(key, path, events.clone());
         }
-        Command::SendFile { room_id, path } => {
-            open_room(session, &room_id)?.send_file(path, events.clone());
+        Command::SendFile {
+            room_id,
+            path,
+            caption,
+            reply_to,
+        } => {
+            open_room(session, &room_id)?.send_file(path, caption, reply_to, events.clone());
+        }
+        Command::FetchImage { room_id, key } => {
+            open_room(session, &room_id)?.fetch_image(key, events.clone());
         }
         Command::Search { query, room_id } => {
             let client = session.client.clone();
@@ -584,6 +613,7 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
             ));
         }
         Command::AcceptVerification => session.verification.accept().await?,
+        Command::CompareEmojis => session.verification.compare().await?,
         Command::ConfirmVerification => session.verification.confirm().await?,
         Command::CancelVerification => session.verification.cancel().await?,
         Command::Recover { secret } => {

@@ -464,7 +464,7 @@ impl Demo {
 
 impl Demo {
     /// Ersetzt eine Nachricht durch den Platzhalter; nicht gesendete verschwinden.
-    fn delete(&mut self, room_id: String, key: &str) -> Vec<CoreEvent> {
+    fn delete(&mut self, room_id: String, key: &str, reason: Option<&str>) -> Vec<CoreEvent> {
         let Some(items) = self.timelines.get_mut(&room_id) else {
             return Vec::new();
         };
@@ -483,7 +483,7 @@ impl Demo {
             let value = TimelineItem {
                 key: key.to_owned(),
                 kind: TimelineKind::Notice {
-                    text: "Nachricht gelöscht".into(),
+                    text: rmc_core::redacted_text(reason),
                 },
             };
             ListDiff::Set { index, value }
@@ -827,7 +827,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             }]
         }
         Command::ChangeProfile { change } => demo.change_profile(change),
-        Command::RequestVerification | Command::AcceptVerification => {
+        Command::RequestVerification | Command::CompareEmojis => {
             let emojis = [
                 ("🐶", "Dog"),
                 ("🔑", "Key"),
@@ -844,6 +844,9 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             vec![CoreEvent::Verification(VerificationState::Emojis(
                 emojis.into(),
             ))]
+        }
+        Command::AcceptVerification => {
+            vec![CoreEvent::Verification(VerificationState::Accepted)]
         }
         Command::ConfirmVerification | Command::Recover { .. } => vec![
             CoreEvent::Verification(VerificationState::Done),
@@ -866,7 +869,11 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 recovery: RecoveryState::Enabled,
             },
         ],
-        Command::DeleteMessage { room_id, key } => demo.delete(room_id, &key),
+        Command::DeleteMessage {
+            room_id,
+            key,
+            reason,
+        } => demo.delete(room_id, &key, reason.as_deref()),
         Command::SendSpecial {
             room_id,
             kind,
@@ -906,9 +913,6 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             }
             events
         }
-        Command::JoinRoom { target } => vec![CoreEvent::Error {
-            message: format!("Im Demo-Betrieb gibt es {target} nicht."),
-        }],
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
             message.formatted = rmc_core::markdown_html(&body);
             message.body = body;
@@ -930,6 +934,11 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             vec![demo.room_list()]
         }
         Command::FetchThumbnail { room_id, key } => vec![CoreEvent::Thumbnail {
+            room_id,
+            key,
+            data: Some(Arc::new(DEMO_IMAGE.to_vec())),
+        }],
+        Command::FetchImage { room_id, key } => vec![CoreEvent::Image {
             room_id,
             key,
             data: Some(Arc::new(DEMO_IMAGE.to_vec())),
@@ -976,6 +985,15 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             room_id: Some(room_id),
         } => demo.watch(room_id),
         Command::ChangeRoom { room_id, change } => demo.change_room(room_id, change),
+        Command::StartDirect { .. } | Command::CreateRoom(_) | Command::JoinRoom { .. } => {
+            vec![CoreEvent::NewChatFinished(Err(
+                "Im Demo-Betrieb nicht möglich".into(),
+            ))]
+        }
+        Command::SearchUsers { query } => vec![CoreEvent::UserResults {
+            query,
+            result: Ok(Vec::new()),
+        }],
         Command::LoadWidgets { room_id } => vec![demo_widgets(room_id)],
         Command::AddWidget { room_id, .. } | Command::RemoveWidget { room_id, .. } => {
             vec![demo_widgets(room_id)]
@@ -1035,7 +1053,15 @@ mod tests {
     fn delete(demo: &mut Demo, room_id: &str, index: usize) -> Vec<CoreEvent> {
         let key = demo.timelines[room_id][index].key.clone();
         let room_id = room_id.into();
-        respond(Command::DeleteMessage { room_id, key }, demo)
+        let reason = None;
+        respond(
+            Command::DeleteMessage {
+                room_id,
+                key,
+                reason,
+            },
+            demo,
+        )
     }
 
     fn position(demo: &Demo, room_id: &str, wanted: impl Fn(&Message) -> bool) -> usize {
@@ -1043,6 +1069,24 @@ mod tests {
             .iter()
             .position(|item| matches!(&item.kind, TimelineKind::Message(m) if wanted(m)))
             .unwrap()
+    }
+
+    #[test]
+    fn deletion_reason_is_part_of_the_placeholder() {
+        let mut demo = Demo::default();
+        open(&mut demo, "!pi:demo");
+        let own = position(&demo, "!pi:demo", |m| m.is_own);
+        let key = demo.timelines["!pi:demo"][own].key.clone();
+        let command = Command::DeleteMessage {
+            room_id: "!pi:demo".into(),
+            key,
+            reason: Some("Doppelt".into()),
+        };
+        respond(command, &mut demo);
+        assert!(matches!(
+            &demo.timelines["!pi:demo"][own].kind,
+            TimelineKind::Notice { text } if text == "Nachricht gelöscht: Doppelt"
+        ));
     }
 
     #[test]

@@ -13,16 +13,18 @@ use matrix_sdk::media::{
 };
 use matrix_sdk::ruma::UInt;
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
+use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::room::MediaSource;
-use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::events::room::message::{MessageType, TextMessageEventContent};
 use matrix_sdk_ui::timeline::{
     AttachmentConfig, AttachmentSource, MsgLikeKind, Timeline, TimelineItemContent,
 };
 
 use crate::engine::{Events, emit, report};
+use crate::mentions::Directory;
 use crate::svg;
 use crate::timeline::find_event;
-use crate::{Attachment, AttachmentKind, CoreEvent};
+use crate::{Attachment, AttachmentKind, CoreEvent, markdown};
 
 const MAX_CACHE: u64 = 200 * 1024 * 1024;
 const MAX_CACHED_FILE: u64 = 20 * 1024 * 1024;
@@ -45,6 +47,8 @@ const AVATAR_SIZE: u32 = 96;
 const SVG_SIZE: u32 = 192;
 /// Längere Seite einer SVG-Vorschau im Chat.
 const SVG_PREVIEW_SIZE: u32 = 800;
+/// Kantenlänge eines SVG in der Großansicht.
+const SVG_VIEW_SIZE: u32 = 2048;
 
 /// Wartezeiten vor weiteren Versuchen, etwa direkt nach dem Start oder wenn ein
 /// fremder Server noch nicht geantwortet hat.
@@ -235,7 +239,8 @@ pub(crate) async fn thumbnail(timeline: &Timeline, key: &str) -> Result<Option<V
     Ok(Some(data))
 }
 
-pub(crate) async fn save(timeline: &Timeline, key: &str, path: &Path) -> Result<()> {
+/// Der Anhang in Originalgröße.
+pub(crate) async fn original(timeline: &Timeline, key: &str) -> Result<Vec<u8>> {
     let source = match message_type(timeline, key).await? {
         MessageType::Image(content) => content.source,
         MessageType::File(content) => content.source,
@@ -243,13 +248,45 @@ pub(crate) async fn save(timeline: &Timeline, key: &str, path: &Path) -> Result<
         MessageType::Video(content) => content.source,
         _ => bail!("Die Nachricht hat keinen Anhang"),
     };
-    let data = fetch(timeline, source, MediaFormat::File).await?;
+    fetch(timeline, source, MediaFormat::File).await
+}
+
+/// Das Bild für die Großansicht; SVG wird dafür in PNG umgewandelt.
+pub(crate) async fn view(timeline: &Timeline, key: &str) -> Result<Vec<u8>> {
+    let data = original(timeline, key).await?;
+    if !svg::is_svg(&data) {
+        return Ok(data);
+    }
+    let png = tokio::task::spawn_blocking(move || svg::to_png(&data, SVG_VIEW_SIZE));
+    png.await?.context("Das SVG lässt sich nicht darstellen")
+}
+
+pub(crate) async fn save(timeline: &Timeline, key: &str, path: &Path) -> Result<()> {
+    let data = original(timeline, key).await?;
     tokio::fs::write(path, data)
         .await
         .with_context(|| format!("{} nicht beschreibbar", path.display()))
 }
 
-pub(crate) async fn send_file(timeline: &Timeline, path: PathBuf) -> Result<()> {
+/// Untertext samt Markdown und Erwähnungen, wie bei Textnachrichten.
+async fn caption_content(
+    timeline: &Timeline,
+    caption: String,
+) -> (Option<TextMessageEventContent>, Option<Mentions>) {
+    let members = Directory::load(timeline.room(), &caption).await;
+    let content = markdown::message_content(caption, &members);
+    match content.msgtype {
+        MessageType::Text(text) => (Some(text), content.mentions),
+        _ => (None, None),
+    }
+}
+
+pub(crate) async fn send_file(
+    timeline: &Timeline,
+    path: PathBuf,
+    caption: Option<String>,
+    reply_to: Option<String>,
+) -> Result<()> {
     let filename = path
         .file_name()
         .ok_or_else(|| anyhow!("kein Dateiname"))?
@@ -275,8 +312,25 @@ pub(crate) async fn send_file(timeline: &Timeline, path: PathBuf) -> Result<()> 
     } else {
         AttachmentInfo::File(BaseFileInfo { size })
     };
+    let (caption, mentions) = match caption {
+        Some(caption) => caption_content(timeline, caption).await,
+        None => (None, None),
+    };
+    let in_reply_to = match reply_to {
+        Some(key) => Some(
+            find_event(timeline, &key)
+                .await?
+                .event_id()
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| anyhow!("Die Nachricht ist noch nicht gesendet"))?,
+        ),
+        None => None,
+    };
     let config = AttachmentConfig {
         info: Some(info),
+        caption,
+        mentions,
+        in_reply_to,
         ..Default::default()
     };
     timeline

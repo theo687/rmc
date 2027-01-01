@@ -23,13 +23,16 @@ Befehle:
   send <text>                     Nachricht senden
   reply <nr> <text>               auf die Nachricht <nr> antworten
   edit <nr> <text>                eigene Nachricht ändern
-  delete <nr>                     Nachricht für alle löschen
+  delete <nr> [grund]             Nachricht für alle löschen
   react <nr> <emoji>              Reaktion setzen oder zurücknehmen
   accept-invite <nr> | leave <nr> Einladung annehmen, Raum verlassen
   watch [nr]                      Raumeinstellungen beobachten, ohne <nr> beenden
   room-name|room-topic <nr> <text>, room-avatar <nr> [pfad]
   notify <nr> all|mentions|mute|default, favourite <nr> on|off
   invite|kick <nr> <matrix-id>, encrypt <nr>
+  dm <matrix-id> | users <suche>  Direktnachricht öffnen, Personen suchen
+  create|create-public <name>     Raum anlegen
+  join <adresse|id|link>          Raum betreten
   spaces                          Spaces anzeigen
   widgets <nr>                    Widgets eines Raums laden
   widget-add <nr> <url> <name> | widget-remove <nr> <widget>
@@ -41,6 +44,7 @@ Befehle:
   close                           Raum schließen
   verify                          andere eigene Geräte um Verifizierung bitten
   accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
+  compare                         nach accept den Emoji-Vergleich selbst starten
   backup                          Schlüssel-Backup einrichten
   recover                         Backup laden (Schlüssel aus RMC_RECOVERY_KEY oder Abfrage)
   logout                          abmelden und lokale Daten löschen
@@ -122,6 +126,26 @@ fn main() {
             "accept-invite" => {
                 room_id(&view, rest).map(|room_id| Command::AcceptInvite { room_id })
             }
+            "dm" if !rest.is_empty() => Some(Command::StartDirect {
+                user_id: rest.into(),
+            }),
+            "create" | "create-public" if !rest.is_empty() => {
+                Some(Command::CreateRoom(rmc_core::NewRoomRequest {
+                    name: rest.into(),
+                    topic: String::new(),
+                    public: verb == "create-public",
+                    encrypted: true,
+                    alias: if verb == "create-public" {
+                        rest.into()
+                    } else {
+                        String::new()
+                    },
+                }))
+            }
+            "join" if !rest.is_empty() => Some(Command::JoinRoom {
+                target: rest.into(),
+            }),
+            "users" if !rest.is_empty() => Some(Command::SearchUsers { query: rest.into() }),
             "watch" => Some(Command::WatchRoom {
                 room_id: room_id(&view, rest),
             }),
@@ -129,7 +153,13 @@ fn main() {
             | "kick" | "encrypt" => change_room(&view, verb, rest),
             "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
             "delete" => {
-                item_key(&view, rest).map(|(room_id, key)| Command::DeleteMessage { room_id, key })
+                let (number, reason) = rest.split_once(' ').unwrap_or((rest, ""));
+                let reason = Some(reason.trim().to_owned()).filter(|r| !r.is_empty());
+                item_key(&view, number).map(|(room_id, key)| Command::DeleteMessage {
+                    room_id,
+                    key,
+                    reason,
+                })
             }
             "thumb" => {
                 item_key(&view, rest).map(|(room_id, key)| Command::FetchThumbnail { room_id, key })
@@ -145,6 +175,8 @@ fn main() {
             "file" if !rest.is_empty() => view.open.clone().map(|room_id| Command::SendFile {
                 room_id,
                 path: rest.into(),
+                caption: None,
+                reply_to: None,
             }),
             "search" if !rest.is_empty() => Some(Command::Search {
                 query: rest.into(),
@@ -183,6 +215,7 @@ fn main() {
             "avatar" if !rest.is_empty() => Some(Command::FetchAvatar { url: rest.into() }),
             "verify" => Some(Command::RequestVerification),
             "accept" => Some(Command::AcceptVerification),
+            "compare" => Some(Command::CompareEmojis),
             "match" => Some(Command::ConfirmVerification),
             "cancel" => Some(Command::CancelVerification),
             "backup" => Some(Command::EnableRecovery),
@@ -327,7 +360,6 @@ fn send(view: &View, body: &str, reply_to: Option<String>) -> Option<Command> {
 
 fn handle(view: &mut View, event: CoreEvent) {
     match event {
-        CoreEvent::Joined { room_id } => println!("* Beigetreten: {room_id}"),
         CoreEvent::Session(state) => println!("* Sitzung: {state:?}"),
         CoreEvent::Sync(state) => println!("* Sync: {state:?}"),
         CoreEvent::RoomList(diffs) => {
@@ -352,6 +384,8 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::RoomPermissions { delete_others, .. } => {
             println!("* Fremde Nachrichten löschen: {delete_others}");
         }
+        CoreEvent::NewChatFinished(result) => println!("* Neuer Chat: {result:?}"),
+        CoreEvent::UserResults { result, .. } => println!("* Personen: {result:?}"),
         CoreEvent::RoomDetails(details) => println!("* {details:#?}"),
         CoreEvent::RoomMembers { members, .. } => {
             println!("* Mitglieder: {}", members.len());
@@ -400,6 +434,10 @@ fn handle(view: &mut View, event: CoreEvent) {
         CoreEvent::Thumbnail { data, .. } => match data {
             Some(data) => println!("* Vorschau: {} Bytes", data.len()),
             None => println!("* Keine Vorschau"),
+        },
+        CoreEvent::Image { data, .. } => match data {
+            Some(data) => println!("* Bild: {} Bytes", data.len()),
+            None => println!("* Bild nicht geladen"),
         },
         CoreEvent::AttachmentSaved { path, .. } => println!("* Gespeichert: {}", path.display()),
         CoreEvent::Notification(n) => println!(
