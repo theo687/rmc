@@ -11,7 +11,8 @@
 #ifndef AppExe
   #define AppExe "..\..\target\release\rmc-desktop.exe"
 #endif
-#define AppName "Matrix Client"
+; Wie APP_NAME in crates/rmc-ui/src/app.rs.
+#define AppName "Matrix"
 ; Wie APP_ID in crates/rmc-ui/src/app.rs.
 #define AppUserModelId "rust-matrix-client"
 

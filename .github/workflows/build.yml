@@ -91,7 +91,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\rust-matrix-client"
-          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Matrix Client.lnk"
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Matrix.lnk"
           $silent = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
           $setup = Start-Process dist\rmc-setup-windows-x86_64.exe -ArgumentList $silent -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installation fehlgeschlagen ($($setup.ExitCode))" }
