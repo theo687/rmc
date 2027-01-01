@@ -117,6 +117,15 @@ pub enum Command {
     SendFile {
         room_id: String,
         path: PathBuf,
+        /// Untertext, wie bei Textnachrichten als Markdown gedeutet.
+        caption: Option<String>,
+        /// `TimelineItem::key` der beantworteten Nachricht.
+        reply_to: Option<String>,
+    },
+    /// Bild einer Nachricht im Original laden; Antwort ist `CoreEvent::Image`.
+    FetchImage {
+        room_id: String,
+        key: String,
     },
     /// Nachrichten suchen, optional nur in einem Raum. Antwort ist
     /// `CoreEvent::SearchResults`.
@@ -284,6 +293,11 @@ impl fmt::Debug for Command {
                 .field("room_id", room_id)
                 .field("key", key)
                 .finish_non_exhaustive(),
+            Self::FetchImage { room_id, key } => f
+                .debug_struct("FetchImage")
+                .field("room_id", room_id)
+                .field("key", key)
+                .finish(),
             Self::SendFile { room_id, .. } => f
                 .debug_struct("SendFile")
                 .field("room_id", room_id)
@@ -379,6 +393,12 @@ pub enum CoreEvent {
     Spaces(Vec<Space>),
     /// `data` sind die Bytes einer Bilddatei; `None`, wenn es keine Vorschau gibt.
     Thumbnail {
+        room_id: String,
+        key: String,
+        data: Option<Arc<Vec<u8>>>,
+    },
+    /// Bild im Original; `None`, wenn es nicht geladen werden konnte.
+    Image {
         room_id: String,
         key: String,
         data: Option<Arc<Vec<u8>>>,

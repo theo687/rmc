@@ -9,6 +9,7 @@ use rmc_core::{
     MentionMarks, Message, SPOILER_LINK, display_html, has_inline_code, is_safe_link, plain_html,
 };
 
+use crate::attachments::without_kind;
 use crate::theme::{
     FONT, RADIUS, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, TypeScale as _, colors, hex,
 };
@@ -24,16 +25,20 @@ impl Global for RevealedSpoilers {}
 pub(crate) fn render(key: &SharedString, message: &Message, cx: &App) -> AnyElement {
     let c = colors(cx);
     let names = &message.mention_names;
+    let body = match message.attachment {
+        Some(_) => without_kind(&message.body),
+        None => &message.body,
+    };
     let html = match &message.formatted {
         Some(html) => Cow::Borrowed(html.as_str()),
         // Reiner Text wird nie als Markdown gedeutet.
-        None if names.find(&message.body).is_empty() => {
-            return SelectableText::new(key.clone(), message.body.clone())
+        None if names.find(body).is_empty() => {
+            return SelectableText::new(key.clone(), body.to_owned())
                 .in_paint_order()
                 .into_any_element();
         }
         // Pillen im Text kann nur die Textansicht.
-        None => Cow::Owned(plain_html(&message.body)),
+        None => Cow::Owned(plain_html(body)),
     };
     let revealed = cx
         .try_global::<RevealedSpoilers>()

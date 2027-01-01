@@ -931,6 +931,11 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             key,
             data: Some(Arc::new(DEMO_IMAGE.to_vec())),
         }],
+        Command::FetchImage { room_id, key } => vec![CoreEvent::Image {
+            room_id,
+            key,
+            data: Some(Arc::new(DEMO_IMAGE.to_vec())),
+        }],
         Command::SaveAttachment {
             room_id, key, path, ..
         } => vec![CoreEvent::AttachmentSaved { room_id, key, path }],
