@@ -9,6 +9,11 @@ on:
         description: "Tag, z. B. v0.2.0 (leer = Version aus Cargo.toml)"
         required: false
         type: string
+      stable:
+        description: "Als stabile Version veröffentlichen (sonst Vorabversion)"
+        required: false
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -30,11 +35,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_STABLE: ${{ inputs.stable }}
         run: |
           runs="repos/$GH_REPO/actions/workflows/build.yml/runs?branch=main&event=push&status=success&per_page=1"
           # Bei einem Tag zählt genau dessen Commit, sonst der letzte grüne Lauf.
           if [ "$GITHUB_REF_TYPE" = tag ]; then runs="$runs&head_sha=$GITHUB_SHA"; fi
-          read -r run sha < <(gh api "$runs" --jq '.workflow_runs[] | "\(.id) \(.head_sha)"') || true
+          read -r run sha number < <(gh api "$runs" --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.run_number)"') || true
           if [ -z "${run:-}" ]; then
             echo "::error::Kein erfolgreicher Build-Lauf auf main gefunden (bei einem Tag: für genau diesen Commit). Erst den Build abwarten."
             exit 1
@@ -54,6 +60,14 @@ jobs:
             version=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/Cargo.toml?ref=$sha" \
               | sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/s/^version *= *"\(.*\)"/\1/p')
             tag="v${version:?Version in Cargo.toml nicht gefunden}"
+            # Vorabversionen bekommen die Laufnummer, so braucht nicht jede eine neue Version.
+            if [ "$GITHUB_REF_TYPE" != tag ] && [ "$INPUT_STABLE" != true ]; then tag="$tag-pre.$number"; fi
+          fi
+          # Ein gepushter Tag mit Zusatz (v0.2.0-beta) ist eine Vorabversion.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [[ "$tag" == *-* ]] && prerelease=true || prerelease=false
+          else
+            [ "$INPUT_STABLE" = true ] && prerelease=false || prerelease=true
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "::error::Release $tag gibt es schon. Version in Cargo.toml erhöhen oder einen anderen Tag angeben."
@@ -67,7 +81,8 @@ jobs:
           fi
 
           echo "Release $tag aus Build-Lauf $run (${sha:0:7})" | tee -a "$GITHUB_STEP_SUMMARY"
-          printf 'run=%s\nsha=%s\ntag=%s\n' "$run" "$sha" "$tag" >> "$GITHUB_OUTPUT"
+          printf 'run=%s\nsha=%s\ntag=%s\nnumber=%s\nprerelease=%s\n' \
+            "$run" "$sha" "$tag" "$number" "$prerelease" >> "$GITHUB_OUTPUT"
 
       # gh run download kann nur ZIP-Artefakte, die Programme liegen aber einzeln vor.
       - uses: actions/download-artifact@v8
@@ -84,6 +99,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SHA: ${{ steps.build.outputs.sha }}
           TAG: ${{ steps.build.outputs.tag }}
+          NUMBER: ${{ steps.build.outputs.number }}
+          PRERELEASE: ${{ steps.build.outputs.prerelease }}
         run: |
           # Die GPL-Lizenz liegt den Programmen als eigene Datei bei.
           gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/LICENSE?ref=$SHA" > LICENSE
@@ -97,4 +114,6 @@ jobs:
               exit 1
             fi
           done
-          gh release create "$TAG" --target "$SHA" --generate-notes --prerelease "${files[@]}" LICENSE
+          # An der Laufnummer erkennt der Updater, ob der Build neuer ist.
+          gh release create "$TAG" --target "$SHA" --generate-notes --prerelease="$PRERELEASE" \
+            --notes "<!-- rmc-build: $NUMBER -->" "${files[@]}" LICENSE

@@ -29,6 +29,14 @@ Verbindung zum Raum. Noch nicht unterstützt: Sticker-Auswahl und Element Call.
 
 Unter Windows reicht `rmc-setup-windows-x86_64.exe`: Der Installer richtet die App für den angemeldeten Benutzer ein (ohne Administratorrechte), mit Startmenüeintrag und Deinstallation. Ein späterer Installer aktualisiert die vorhandene Installation. Anmeldung und Einstellungen bleiben beim Deinstallieren erhalten. Da der Installer nicht signiert ist, meldet sich Windows SmartScreen: „Weitere Informationen“ → „Trotzdem ausführen“.
 
+## Updates
+
+Die App sucht beim Start nach einem neueren Release (abschaltbar unter Einstellungen → Updates). „Vorabversionen erhalten“ bietet auch Pre-Releases an. Eine per Installer eingerichtete App lädt den Installer, prüft die SHA-256-Prüfsumme, installiert und startet neu. Bei einzeln heruntergeladenen Programmen öffnet sie die Release-Seite.
+
+Beim Veröffentlichen (Actions → Release → Run workflow) entsteht eine Vorabversion mit dem Tag `vX.Y.Z-pre.<Laufnummer>`. Mit dem Haken „stable“ entsteht das stabile Release `vX.Y.Z`; danach die Version in `Cargo.toml` erhöhen.
+
+## Programme
+
 Build-Läufe und Releases liefern die Programme einzeln, ohne Archiv: `rmc-desktop-…` ist die App, `rmc-cli-…` das Kommandozeilenwerkzeug. Unter Linux nach dem Herunterladen einmal ausführbar machen:
 
 ```sh
@@ -39,6 +47,6 @@ chmod +x rmc-desktop-linux-x86_64
 
 Das Release baut nichts neu, sondern übernimmt die Programme aus dem Build-Lauf nach dem Merge auf `main`.
 
-Auf GitHub unter **Actions → Release → Run workflow** starten. Ohne Angabe heißt der Tag wie die Version in `Cargo.toml`, z. B. `v0.1.0`. Alternativ einen Tag `v*` auf einen bereits gebauten Commit von `main` pushen.
+Auf GitHub unter **Actions → Release → Run workflow** starten (Vorabversion oder „stable“, siehe [Updates](#updates)). Alternativ einen Tag `v*` auf einen bereits gebauten Commit von `main` pushen; mit Zusatz wie `v0.2.0-beta` gilt er als Vorabversion.
 
 Die Build-Artefakte bleiben 30 Tage erhalten. Danach den Build-Lauf auf `main` neu starten.

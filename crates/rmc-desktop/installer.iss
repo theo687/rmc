@@ -60,3 +60,11 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; Flags: 
 
 [Run]
 Filename: "{app}\rmc-desktop.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Nach einem Update aus der App heraus (/RELAUNCH=1) wieder starten.
+Filename: "{app}\rmc-desktop.exe"; Flags: nowait; Check: RelaunchRequested
+
+[Code]
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

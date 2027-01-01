@@ -108,6 +108,15 @@ jobs:
           $app.Refresh()
           "App nach dem Update beendet: $($app.HasExited)"
           if (-not $app.HasExited) { Stop-Process -Id $app.Id; $app.WaitForExit() }
+          # So ruft der Updater den Installer auf: danach muss die App wieder laufen.
+          # Nicht -Wait, das wuerde auch auf die neu gestartete App warten.
+          $setup = Start-Process dist\rmc-setup-windows-x86_64.exe -ArgumentList "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH=1" -PassThru
+          if (-not $setup.WaitForExit(120000)) { throw "Update haengt" }
+          Start-Sleep -Seconds 10
+          $again = Get-Process rmc-desktop -ErrorAction SilentlyContinue
+          if (-not $again) { throw "Nach dem Update wurde die App nicht neu gestartet" }
+          $again | Stop-Process
+          $again | Wait-Process
           Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
           # Der Uninstaller arbeitet in einer Kopie von sich weiter.
           foreach ($i in 1..30) {

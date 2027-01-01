@@ -33,6 +33,7 @@ use crate::{
     state::{ListOp, OpenRooms},
     theme::{self, FONT, Glyph, PANEL_GAP, RADIUS, TEXT_BODY, TEXT_SMALL, TypeScale as _, colors},
     timeline::ENTRY_DURATION,
+    update::Updater,
     viewer::{Lightbox, Upload},
     widgets::{glyph, icon_button, overlay, panel, panel_corners},
 };
@@ -141,6 +142,7 @@ pub(crate) struct AppView {
     pub rooms_scroll: UniformListScrollHandle,
     pub scroller: Entity<MessageScrollerState>,
     pub settings: Settings,
+    pub updater: Updater,
     /// Hell oder dunkel laut Betriebssystem.
     pub system_appearance: WindowAppearance,
     pub backdrop: Backdrop,
@@ -293,6 +295,7 @@ impl AppView {
             rooms_scroll: UniformListScrollHandle::new(),
             scroller,
             settings,
+            updater: Updater::default(),
             system_appearance: window.appearance(),
             backdrop: Backdrop::default(),
             settings_path,
@@ -316,6 +319,7 @@ impl AppView {
 
     pub fn handle_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
+            CoreEvent::Update(state) => self.update_event(state, cx),
             CoreEvent::Session(session) => {
                 self.starting = false;
                 if session == SessionState::LoggedOut {
@@ -825,7 +829,8 @@ impl AppView {
         // Die Anmeldemaske zeigt Fehler selbst an.
         let signed_in = matches!(self.session, SessionState::LoggedIn { .. });
         let error = self.error.clone().filter(|_| signed_in);
-        if error.is_none() && self.notice.is_none() {
+        let update = self.update_banner(cx);
+        if error.is_none() && self.notice.is_none() && update.is_none() {
             return None;
         }
         let c = colors(cx);
@@ -895,6 +900,7 @@ impl AppView {
                 .flex_col()
                 .items_center()
                 .gap_2()
+                .children(update)
                 .children(error)
                 .children(notice),
         )
@@ -1091,6 +1097,7 @@ pub fn run(
                 };
                 view.update(cx, |view, _| view.widget_demo = widget_demo);
                 send(Command::RestoreSession);
+                view.update(cx, |view, cx| view.check_for_update_on_start(cx));
                 while let Some(event) = events.recv().await {
                     view.update(cx, |view, cx| view.handle_event(event, cx));
                     // Schlägt nur fehl, wenn das Fenster schon geschlossen ist.

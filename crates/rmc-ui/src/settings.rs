@@ -69,6 +69,10 @@ pub(crate) struct Settings {
     pub notifications: bool,
     /// Absender und Text in Benachrichtigungen anzeigen.
     pub preview: bool,
+    /// Beim Start nach einer neuen Version suchen.
+    pub check_updates: bool,
+    /// Auch Vorabversionen anbieten.
+    pub prereleases: bool,
 }
 
 impl Default for Settings {
@@ -80,6 +84,8 @@ impl Default for Settings {
             background_image: None,
             notifications: true,
             preview: true,
+            check_updates: true,
+            prereleases: false,
         }
     }
 }
@@ -118,6 +124,10 @@ impl Settings {
                 }
                 "notifications" => settings.notifications = flag.unwrap_or(settings.notifications),
                 "preview" => settings.preview = flag.unwrap_or(settings.preview),
+                "check_updates" => {
+                    settings.check_updates = flag.unwrap_or(settings.check_updates);
+                }
+                "prereleases" => settings.prereleases = flag.unwrap_or(settings.prereleases),
                 _ => {}
             }
         }
@@ -129,12 +139,15 @@ impl Settings {
 
     fn serialize(&self) -> String {
         let mut text = format!(
-            "appearance={}\ntheme={}\nbackground={}\nnotifications={}\npreview={}\n",
+            "appearance={}\ntheme={}\nbackground={}\nnotifications={}\npreview={}\n\
+             check_updates={}\nprereleases={}\n",
             self.appearance.id(),
             self.theme,
             self.background.serialize(),
             self.notifications,
-            self.preview
+            self.preview,
+            self.check_updates,
+            self.prereleases
         );
         // Ein Pfad mit Zeilenumbruch könnte sonst weitere Zeilen einschleusen.
         if let Some(path) = self.background_image.as_deref().and_then(Path::to_str)
@@ -193,6 +206,10 @@ impl AppView {
             && let Err(error) = self.settings.save(path)
         {
             self.error = Some(format!("Einstellungen nicht gespeichert: {error}").into());
+        }
+        // Der andere Kanal kann etwas anderes anbieten.
+        if old.prereleases != self.settings.prereleases {
+            self.check_for_update(cx);
         }
         cx.notify();
     }
@@ -677,6 +694,7 @@ impl AppView {
                 |s| s.preview = !s.preview,
                 cx,
             ));
+        let updates = self.update_section(cx);
         let looks = div()
             .flex()
             .flex_col()
@@ -705,9 +723,12 @@ impl AppView {
         settings_page(
             "Einstellungen",
             close,
-            std::iter::once(account)
-                .chain(profile)
-                .chain([security, notifications, looks]),
+            std::iter::once(account).chain(profile).chain([
+                security,
+                notifications,
+                updates,
+                looks,
+            ]),
             cx,
         )
     }
@@ -949,6 +970,8 @@ mod tests {
             background_image: Some("/bilder/a=b und c.png".into()),
             notifications: false,
             preview: false,
+            check_updates: false,
+            prereleases: true,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
     }
