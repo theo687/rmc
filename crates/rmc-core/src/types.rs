@@ -58,10 +58,6 @@ pub enum Command {
         body: String,
         reply_to: Option<String>,
     },
-    /// Raum per ID oder Alias beitreten; Antwort ist `CoreEvent::Joined`.
-    JoinRoom {
-        target: String,
-    },
     /// Eigene Textnachricht ändern. `key` ist `TimelineItem::key`.
     EditText {
         room_id: String,
@@ -84,6 +80,23 @@ pub enum Command {
     /// Einladung annehmen.
     AcceptInvite {
         room_id: String,
+    },
+    /// Direktnachricht mit der Person öffnen oder anlegen; Antwort ist
+    /// `CoreEvent::NewChatFinished`.
+    StartDirect {
+        user_id: String,
+    },
+    /// Raum anlegen; Antwort ist `CoreEvent::NewChatFinished`.
+    CreateRoom(NewRoomRequest),
+    /// Raum oder Space über Adresse, ID oder Einladungslink betreten; Antwort
+    /// ist `CoreEvent::NewChatFinished`.
+    JoinRoom {
+        target: String,
+    },
+    /// Personen im Verzeichnis des Servers suchen; Antwort ist
+    /// `CoreEvent::UserResults`. Eine neue Suche bricht die alte ab.
+    SearchUsers {
+        query: String,
     },
     /// Raum verlassen oder Einladung ablehnen.
     LeaveRoom {
@@ -251,6 +264,12 @@ impl fmt::Debug for Command {
                 .debug_struct("AcceptInvite")
                 .field("room_id", room_id)
                 .finish(),
+            Self::StartDirect { user_id } => f
+                .debug_struct("StartDirect")
+                .field("user_id", user_id)
+                .finish(),
+            Self::CreateRoom(_) => f.write_str("CreateRoom"),
+            Self::SearchUsers { .. } => f.write_str("SearchUsers"),
             Self::LeaveRoom { room_id } => f
                 .debug_struct("LeaveRoom")
                 .field("room_id", room_id)
@@ -356,10 +375,6 @@ pub enum CoreEvent {
     Error {
         message: String,
     },
-    /// `JoinRoom` war erfolgreich.
-    Joined {
-        room_id: String,
-    },
     /// Vollständiger Stand der Spaces, ersetzt den vorherigen.
     Spaces(Vec<Space>),
     /// `data` sind die Bytes einer Bilddatei; `None`, wenn es keine Vorschau gibt.
@@ -413,6 +428,14 @@ pub enum CoreEvent {
         change: ProfileChange,
         /// Grund, falls es nicht geklappt hat.
         error: Option<String>,
+    },
+    /// Ausgang von `StartDirect`, `CreateRoom` und `JoinRoom`; im Fehlerfall
+    /// mit dem Grund.
+    NewChatFinished(Result<NewRoom, String>),
+    /// Ausgang von `SearchUsers`.
+    UserResults {
+        query: String,
+        result: Result<Vec<UserHit>, String>,
     },
     /// Antwort auf `LoadWidgets`, auch nach `AddWidget` und `RemoveWidget`.
     Widgets {
@@ -594,6 +617,36 @@ pub struct RoomSummary {
     pub is_invite: bool,
     /// Trägt die Markierung `m.favourite`.
     pub is_favourite: bool,
+}
+
+/// Angaben für einen neuen Raum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRoomRequest {
+    pub name: String,
+    /// Leer: ohne Thema.
+    pub topic: String,
+    /// Jede Person mit Adresse oder ID darf beitreten.
+    pub public: bool,
+    /// Nur für private Räume; öffentliche sind nie verschlüsselt.
+    pub encrypted: bool,
+    /// Gewünschte Adresse eines öffentlichen Raums, leer: keine.
+    pub alias: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRoom {
+    pub room_id: String,
+    /// Spaces stehen nicht in der Raumliste.
+    pub is_space: bool,
+}
+
+/// Treffer der Personensuche.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserHit {
+    pub user_id: String,
+    pub name: String,
+    /// `mxc://`-URI.
+    pub avatar_url: Option<String>,
 }
 
 /// Art einer Nachricht, die nicht als Markdown-Text rausgeht.

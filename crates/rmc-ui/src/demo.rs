@@ -906,9 +906,6 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             }
             events
         }
-        Command::JoinRoom { target } => vec![CoreEvent::Error {
-            message: format!("Im Demo-Betrieb gibt es {target} nicht."),
-        }],
         Command::EditText { room_id, key, body } => demo.change(room_id, &key, |message| {
             message.formatted = rmc_core::markdown_html(&body);
             message.body = body;
@@ -976,6 +973,15 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             room_id: Some(room_id),
         } => demo.watch(room_id),
         Command::ChangeRoom { room_id, change } => demo.change_room(room_id, change),
+        Command::StartDirect { .. } | Command::CreateRoom(_) | Command::JoinRoom { .. } => {
+            vec![CoreEvent::NewChatFinished(Err(
+                "Im Demo-Betrieb nicht möglich".into(),
+            ))]
+        }
+        Command::SearchUsers { query } => vec![CoreEvent::UserResults {
+            query,
+            result: Ok(Vec::new()),
+        }],
         Command::LoadWidgets { room_id } => vec![demo_widgets(room_id)],
         Command::AddWidget { room_id, .. } | Command::RemoveWidget { room_id, .. } => {
             vec![demo_widgets(room_id)]

@@ -945,11 +945,26 @@ impl AppView {
         } else {
             member.name.clone()
         };
-        div()
-            .h(px(56.))
+        let person = (!member.is_own).then(|| member.clone());
+        let who = div()
+            .id(SharedString::from(format!("member-{}", member.user_id)))
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap_3()
+            .when_some(person, |who, member| {
+                who.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_person(
+                            member.user_id.clone(),
+                            member.name.clone(),
+                            member.avatar_url.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+            })
             .child(self.face(
                 member.avatar_url.as_deref(),
                 &member.user_id,
@@ -970,7 +985,13 @@ impl AppView {
                             .text_color(c.muted)
                             .child(member.user_id.clone()),
                     ),
-            )
+            );
+        div()
+            .h(px(56.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(who)
             .children(label.map(|label| {
                 div()
                     .flex_none()

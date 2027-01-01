@@ -22,6 +22,7 @@ use crate::{
     avatars::Avatars,
     background::{Backdrop, Background},
     crypto::CryptoState,
+    new_chat::{NewChat, Person},
     room_settings::RoomSettings,
     room_widgets::{WidgetMemory, WidgetPanel},
     rooms::RoomFilter,
@@ -90,6 +91,12 @@ pub(crate) struct AppView {
     pub invite: Option<String>,
     /// Einladung, deren Beitritt läuft.
     pub joining: Option<String>,
+    /// Dialog „Neuer Chat“.
+    pub new_chat: Option<NewChat>,
+    /// Angeklickte Person.
+    pub person: Option<Person>,
+    /// Neuer Raum, der geöffnet wird, sobald er in der Liste steht.
+    pub pending_room: Option<String>,
     pub confirm_leave: bool,
     pub confirm_logout: bool,
     /// Nachricht, deren Löschen noch bestätigt werden muss.
@@ -120,8 +127,6 @@ pub(crate) struct AppView {
     /// Ob die Senden-Schaltfläche gerade nichts zu senden hätte.
     composer_empty: bool,
     pub slash: SlashMenu,
-    /// Gerade beigetretener Raum, der sich öffnet, sobald er in der Liste steht.
-    pub pending_open: Option<String>,
     /// Verschlüsselung, zu der der Platzhalter im Eingabefeld gerade passt.
     pub composer_encrypted: Option<bool>,
     /// Hält den Fokus, wenn kein Feld ihn hat, damit Esc ankommt.
@@ -240,6 +245,9 @@ impl AppView {
             filter: RoomFilter::All,
             invite: None,
             joining: None,
+            new_chat: None,
+            person: None,
+            pending_room: None,
             confirm_leave: false,
             confirm_logout: false,
             confirm_delete: None,
@@ -263,7 +271,6 @@ impl AppView {
             composer,
             composer_empty: true,
             slash: SlashMenu::default(),
-            pending_open: None,
             composer_encrypted: None,
             view_focus: cx.focus_handle(),
             rooms_scroll: UniformListScrollHandle::new(),
@@ -301,10 +308,12 @@ impl AppView {
                     self.filter = RoomFilter::All;
                     self.invite = None;
                     self.joining = None;
-                    self.pending_open = None;
                     self.side_open = false;
                     self.room_menu = false;
                     self.fresh = None;
+                    self.new_chat = None;
+                    self.person = None;
+                    self.pending_room = None;
                     self.confirm_leave = false;
                     self.confirm_logout = false;
                     self.confirm_delete = None;
@@ -369,6 +378,10 @@ impl AppView {
                     timeline.delete_others = delete_others;
                 }
             }
+            CoreEvent::NewChatFinished(result) => self.new_chat_finished(result, cx),
+            CoreEvent::UserResults { query, result } => {
+                self.show_user_results(&query, result, cx);
+            }
             CoreEvent::RoomDetails(details) => self.room_details_changed(details),
             CoreEvent::RoomMembers { room_id, members } => {
                 self.room_members_changed(&room_id, members, cx);
@@ -383,7 +396,6 @@ impl AppView {
                 // Sonst bliebe „Beitritt läuft…“ nach einem Fehler stehen.
                 self.joining = None;
             }
-            CoreEvent::Joined { room_id } => self.pending_open = Some(room_id),
             CoreEvent::Encryption {
                 device_verified,
                 recovery,
@@ -542,6 +554,8 @@ impl AppView {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         } else {
             self.crypto.prompt = None;
+            self.new_chat = None;
+            self.person = None;
             self.confirm_leave = false;
             self.confirm_logout = false;
             self.confirm_delete = None;
@@ -561,6 +575,8 @@ impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.crypto.entering_key
             || self.crypto.prompt.is_some()
+            || self.new_chat.is_some()
+            || self.person.is_some()
             || self.confirm_leave
             || self.confirm_logout
             || self.confirm_delete.is_some()
@@ -854,7 +870,9 @@ impl AppView {
             .or_else(|| self.logout_dialog(cx))
             .or_else(|| self.leave_dialog(cx))
             .or_else(|| self.delete_dialog(cx))
-            .or_else(|| self.room_settings_dialog(cx))?;
+            .or_else(|| self.room_settings_dialog(cx))
+            .or_else(|| self.person_dialog(cx))
+            .or_else(|| self.new_chat_dialog(window, cx))?;
         Some(
             overlay(dialog.id("dialog-card").occlude(), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss_dialog(window, cx))),
@@ -1033,6 +1051,7 @@ pub fn run(
                     let _ = handle.update(cx, |_, window, cx| {
                         view.update(cx, |view, cx| {
                             view.follow_accepted_invite(window, cx);
+                            view.follow_new_room(window, cx);
                             view.refresh_room_fields(window, cx);
                             view.refresh_profile_field(window, cx);
                             if view.widget_demo {

@@ -13,6 +13,7 @@ mod html;
 mod markdown;
 mod media;
 mod mentions;
+mod new_chat;
 mod notify;
 mod room_details;
 mod rooms;

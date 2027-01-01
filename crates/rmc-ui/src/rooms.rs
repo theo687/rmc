@@ -140,7 +140,9 @@ impl AppView {
                 .children(self.offline_line(&c))
                 .children(self.crypto_hint(cx))
         } else {
-            div().pt(px(10.)).pb(px(6.)).flex().justify_center().child(
+            let new_chat = icon_button("new-chat-slim", Glyph::Plus, px(44.), "Neuer Chat", cx)
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_chat(window, cx)));
+            let open = div().flex().justify_center().child(
                 icon_button(
                     "open-rooms",
                     Glyph::List,
@@ -152,7 +154,15 @@ impl AppView {
                     this.side_open = true;
                     this.focus_view(window, cx);
                 })),
-            )
+            );
+            div()
+                .pt(px(10.))
+                .pb(px(6.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(open)
+                .child(div().flex().justify_center().child(new_chat))
         };
         div()
             .h_full()
@@ -230,6 +240,14 @@ impl AppView {
                                 .type_scale(TEXT_TITLE)
                                 .font_weight(FontWeight::BOLD)
                                 .child(title),
+                        )
+                        .child(
+                            div().flex_none().my(px(-8.)).child(
+                                icon_button("new-chat", Glyph::Plus, px(44.), "Neuer Chat", cx)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_chat(window, cx);
+                                    })),
+                            ),
                         )
                         .children(close),
                 )

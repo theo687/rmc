@@ -155,14 +155,6 @@ impl AppView {
         if let Some(room_id) = joined.cloned() {
             self.open_room(room_id, window, cx);
         }
-        let listed = self.pending_open.take_if(|id| {
-            self.rooms
-                .iter()
-                .any(|room| room.id == *id && !room.is_invite)
-        });
-        if let Some(room_id) = listed {
-            self.open_room(room_id, window, cx);
-        }
     }
 
     /// Verlässt einen Raum oder lehnt eine Einladung ab.

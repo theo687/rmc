@@ -554,14 +554,20 @@ impl AppView {
             if place.continues {
                 div().flex_none().w(px(32.))
             } else {
-                self.face(
+                let face = self.face(
                     message.sender_avatar.as_deref(),
                     &message.sender_id,
                     &message.sender_name,
                     px(32.),
                     Shape::Person,
                     cx,
-                )
+                );
+                div().flex_none().w(px(32.)).child(person_link(
+                    SharedString::from(format!("face-{}", item.key)),
+                    message,
+                    face,
+                    cx,
+                ))
             }
         });
         let gap = match (place.continues, place.below_reactions) {
@@ -632,14 +638,20 @@ impl AppView {
             .is_some_and(|a| matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video));
         let show_body = attachment.is_none_or(|a| !is_only_file_name(&message.body, a));
         let sender = (!own && !place.continues && !place.direct).then(|| {
-            div()
+            let name = div()
                 .max_w_full()
                 .truncate()
                 .type_scale(TEXT_SMALL)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tone(&message.sender_id, cx).ink)
                 .child(message.sender_name.clone())
-                .when(picture, |name| name.px_2().pt_0p5())
+                .when(picture, |name| name.px_2().pt_0p5());
+            person_link(
+                SharedString::from(format!("name-{}", item.key)),
+                message,
+                name,
+                cx,
+            )
         });
         let quote = message
             .reply_to
@@ -1080,6 +1092,26 @@ impl AppView {
                 ),
         ))
     }
+}
+
+/// Ein Klick auf Bild oder Name zeigt die Person.
+fn person_link(
+    id: SharedString,
+    message: &Message,
+    child: Div,
+    cx: &mut Context<AppView>,
+) -> Stateful<Div> {
+    let user_id = message.sender_id.clone();
+    let name = message.sender_name.clone();
+    let avatar = message.sender_avatar.clone();
+    div()
+        .id(id)
+        .max_w_full()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.show_person(user_id.clone(), name.clone(), avatar.clone(), window, cx);
+        }))
+        .child(child)
 }
 
 fn own_or(own: bool, mine: Hsla, theirs: Hsla) -> Hsla {
