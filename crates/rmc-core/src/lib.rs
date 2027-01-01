@@ -36,6 +36,7 @@ pub use html::{
 pub use markdown::markdown_html;
 pub use mentions::MentionNames;
 pub use slash::{SLASH_COMMANDS, Slash, SlashCommand, parse_slash, slash_suggestions};
+pub use timeline::redacted_text;
 pub use types::*;
 pub use widgets::check_widget_url;
 

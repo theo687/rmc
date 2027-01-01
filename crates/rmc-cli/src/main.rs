@@ -23,7 +23,7 @@ Befehle:
   send <text>                     Nachricht senden
   reply <nr> <text>               auf die Nachricht <nr> antworten
   edit <nr> <text>                eigene Nachricht ändern
-  delete <nr>                     Nachricht für alle löschen
+  delete <nr> [grund]             Nachricht für alle löschen
   react <nr> <emoji>              Reaktion setzen oder zurücknehmen
   accept-invite <nr> | leave <nr> Einladung annehmen, Raum verlassen
   watch [nr]                      Raumeinstellungen beobachten, ohne <nr> beenden
@@ -152,7 +152,13 @@ fn main() {
             | "kick" | "encrypt" => change_room(&view, verb, rest),
             "leave" => room_id(&view, rest).map(|room_id| Command::LeaveRoom { room_id }),
             "delete" => {
-                item_key(&view, rest).map(|(room_id, key)| Command::DeleteMessage { room_id, key })
+                let (number, reason) = rest.split_once(' ').unwrap_or((rest, ""));
+                let reason = Some(reason.trim().to_owned()).filter(|r| !r.is_empty());
+                item_key(&view, number).map(|(room_id, key)| Command::DeleteMessage {
+                    room_id,
+                    key,
+                    reason,
+                })
             }
             "thumb" => {
                 item_key(&view, rest).map(|(room_id, key)| Command::FetchThumbnail { room_id, key })

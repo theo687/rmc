@@ -464,7 +464,7 @@ impl Demo {
 
 impl Demo {
     /// Ersetzt eine Nachricht durch den Platzhalter; nicht gesendete verschwinden.
-    fn delete(&mut self, room_id: String, key: &str) -> Vec<CoreEvent> {
+    fn delete(&mut self, room_id: String, key: &str, reason: Option<&str>) -> Vec<CoreEvent> {
         let Some(items) = self.timelines.get_mut(&room_id) else {
             return Vec::new();
         };
@@ -483,7 +483,7 @@ impl Demo {
             let value = TimelineItem {
                 key: key.to_owned(),
                 kind: TimelineKind::Notice {
-                    text: "Nachricht gelöscht".into(),
+                    text: rmc_core::redacted_text(reason),
                 },
             };
             ListDiff::Set { index, value }
@@ -866,7 +866,11 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
                 recovery: RecoveryState::Enabled,
             },
         ],
-        Command::DeleteMessage { room_id, key } => demo.delete(room_id, &key),
+        Command::DeleteMessage {
+            room_id,
+            key,
+            reason,
+        } => demo.delete(room_id, &key, reason.as_deref()),
         Command::SendSpecial {
             room_id,
             kind,
@@ -1046,7 +1050,15 @@ mod tests {
     fn delete(demo: &mut Demo, room_id: &str, index: usize) -> Vec<CoreEvent> {
         let key = demo.timelines[room_id][index].key.clone();
         let room_id = room_id.into();
-        respond(Command::DeleteMessage { room_id, key }, demo)
+        let reason = None;
+        respond(
+            Command::DeleteMessage {
+                room_id,
+                key,
+                reason,
+            },
+            demo,
+        )
     }
 
     fn position(demo: &Demo, room_id: &str, wanted: impl Fn(&Message) -> bool) -> usize {
@@ -1054,6 +1066,24 @@ mod tests {
             .iter()
             .position(|item| matches!(&item.kind, TimelineKind::Message(m) if wanted(m)))
             .unwrap()
+    }
+
+    #[test]
+    fn deletion_reason_is_part_of_the_placeholder() {
+        let mut demo = Demo::default();
+        open(&mut demo, "!pi:demo");
+        let own = position(&demo, "!pi:demo", |m| m.is_own);
+        let key = demo.timelines["!pi:demo"][own].key.clone();
+        let command = Command::DeleteMessage {
+            room_id: "!pi:demo".into(),
+            key,
+            reason: Some("Doppelt".into()),
+        };
+        respond(command, &mut demo);
+        assert!(matches!(
+            &demo.timelines["!pi:demo"][own].kind,
+            TimelineKind::Notice { text } if text == "Nachricht gelöscht: Doppelt"
+        ));
     }
 
     #[test]

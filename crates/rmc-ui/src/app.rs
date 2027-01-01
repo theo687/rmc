@@ -102,6 +102,8 @@ pub(crate) struct AppView {
     pub confirm_logout: bool,
     /// Nachricht, deren Löschen noch bestätigt werden muss.
     pub confirm_delete: Option<DeleteTarget>,
+    /// Freiwilliger Grund im Löschdialog.
+    pub delete_reason: Entity<InputState>,
     pub thumbnails: Thumbnails,
     /// Groß geöffnetes Bild.
     pub lightbox: Option<Lightbox>,
@@ -191,6 +193,8 @@ impl AppView {
                 .placeholder("Nachricht")
         });
         let recovery_input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let delete_reason =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Für alle im Raum sichtbar"));
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
 
@@ -225,6 +229,11 @@ impl AppView {
                     this.recover(window, cx);
                 }
             }),
+            cx.subscribe_in(&delete_reason, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.delete_message(window, cx);
+                }
+            }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => this.submit_search(window, cx),
@@ -256,6 +265,7 @@ impl AppView {
             confirm_leave: false,
             confirm_logout: false,
             confirm_delete: None,
+            delete_reason,
             thumbnails: Thumbnails::default(),
             lightbox: None,
             upload: None,
@@ -763,19 +773,29 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn delete_message(
-        &mut self,
-        room_id: String,
-        key: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.confirm_delete = None;
+    /// Löscht die bestätigte Nachricht.
+    pub fn delete_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DeleteTarget {
+            room_id,
+            key,
+            unsent,
+            ..
+        }) = self.confirm_delete.take()
+        else {
+            return;
+        };
+        let reason = self.delete_reason.read(cx).value().trim().to_owned();
+        // Eine nie gesendete Nachricht wird ohne Grund verworfen.
+        let reason = Some(reason).filter(|reason| !unsent && !reason.is_empty());
         if self.editing.as_ref().is_some_and(|edit| edit.key == key) {
             self.cancel_edit(window, cx);
         }
         self.reply_to.take_if(|reply| reply.key == key);
-        (self.send)(Command::DeleteMessage { room_id, key });
+        (self.send)(Command::DeleteMessage {
+            room_id,
+            key,
+            reason,
+        });
         self.focus_view(window, cx);
     }
 
@@ -890,7 +910,7 @@ impl AppView {
             .or_else(|| self.prompt_dialog(cx))
             .or_else(|| self.logout_dialog(cx))
             .or_else(|| self.leave_dialog(cx))
-            .or_else(|| self.delete_dialog(cx))
+            .or_else(|| self.delete_dialog(window, cx))
             .or_else(|| self.room_settings_dialog(cx))
             .or_else(|| self.person_dialog(cx))
             .or_else(|| self.new_chat_dialog(window, cx))?;

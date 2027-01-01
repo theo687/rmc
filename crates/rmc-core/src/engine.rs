@@ -434,8 +434,14 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
         Command::EditText { room_id, key, body } => {
             open_room(session, &room_id)?.edit_text(&key, body).await?;
         }
-        Command::DeleteMessage { room_id, key } => {
-            open_room(session, &room_id)?.delete_message(&key).await?;
+        Command::DeleteMessage {
+            room_id,
+            key,
+            reason,
+        } => {
+            open_room(session, &room_id)?
+                .delete_message(&key, reason.as_deref())
+                .await?;
         }
         Command::ToggleReaction {
             room_id,
