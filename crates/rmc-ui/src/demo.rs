@@ -827,7 +827,7 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             }]
         }
         Command::ChangeProfile { change } => demo.change_profile(change),
-        Command::RequestVerification | Command::AcceptVerification => {
+        Command::RequestVerification | Command::CompareEmojis => {
             let emojis = [
                 ("🐶", "Dog"),
                 ("🔑", "Key"),
@@ -844,6 +844,9 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
             vec![CoreEvent::Verification(VerificationState::Emojis(
                 emojis.into(),
             ))]
+        }
+        Command::AcceptVerification => {
+            vec![CoreEvent::Verification(VerificationState::Accepted)]
         }
         Command::ConfirmVerification | Command::Recover { .. } => vec![
             CoreEvent::Verification(VerificationState::Done),

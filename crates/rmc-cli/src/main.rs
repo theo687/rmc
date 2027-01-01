@@ -44,6 +44,7 @@ Befehle:
   close                           Raum schließen
   verify                          andere eigene Geräte um Verifizierung bitten
   accept | match | cancel         Verifizierung annehmen, Emojis bestätigen, abbrechen
+  compare                         nach accept den Emoji-Vergleich selbst starten
   backup                          Schlüssel-Backup einrichten
   recover                         Backup laden (Schlüssel aus RMC_RECOVERY_KEY oder Abfrage)
   logout                          abmelden und lokale Daten löschen
@@ -214,6 +215,7 @@ fn main() {
             "avatar" if !rest.is_empty() => Some(Command::FetchAvatar { url: rest.into() }),
             "verify" => Some(Command::RequestVerification),
             "accept" => Some(Command::AcceptVerification),
+            "compare" => Some(Command::CompareEmojis),
             "match" => Some(Command::ConfirmVerification),
             "cancel" => Some(Command::CancelVerification),
             "backup" => Some(Command::EnableRecovery),

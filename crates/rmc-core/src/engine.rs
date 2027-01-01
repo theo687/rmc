@@ -613,6 +613,7 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
             ));
         }
         Command::AcceptVerification => session.verification.accept().await?,
+        Command::CompareEmojis => session.verification.compare().await?,
         Command::ConfirmVerification => session.verification.confirm().await?,
         Command::CancelVerification => session.verification.cancel().await?,
         Command::Recover { secret } => {

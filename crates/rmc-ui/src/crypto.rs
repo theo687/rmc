@@ -450,6 +450,28 @@ impl AppView {
                 Command::CancelVerification,
                 cx,
             )])),
+            VerificationState::Accepted => dialog_card(
+                "Anfrage angenommen",
+                "Starte den Emoji-Vergleich auf deinem anderen Gerät. Bietet es das nicht an, \
+                 starte ihn hier.",
+                cx,
+            )
+            .child(dialog_actions([
+                self.command_button(
+                    "compare",
+                    "Vergleich hier starten",
+                    Look::Primary,
+                    Command::CompareEmojis,
+                    cx,
+                ),
+                self.command_button(
+                    "cancel",
+                    "Abbrechen",
+                    Look::Edge,
+                    Command::CancelVerification,
+                    cx,
+                ),
+            ])),
             VerificationState::Emojis(emojis) => dialog_card(
                 "Siehst du dieselben Symbole?",
                 "Vergleiche sie mit deinem anderen Gerät. Auch die Reihenfolge muss stimmen.",
