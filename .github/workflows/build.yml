@@ -102,8 +102,12 @@ jobs:
           Start-Sleep -Seconds 10
           $app.Refresh()
           if ($app.HasExited) { throw "Installierte App hat sich beendet, Exit-Code $($app.ExitCode)" }
-          Stop-Process -Id $app.Id
-          $app.WaitForExit()
+          # Update: still ueber die vorhandene Installation, auch bei laufender App.
+          $setup = Start-Process dist\rmc-setup-windows-x86_64.exe -ArgumentList $silent -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Update fehlgeschlagen ($($setup.ExitCode))" }
+          $app.Refresh()
+          "App nach dem Update beendet: $($app.HasExited)"
+          if (-not $app.HasExited) { Stop-Process -Id $app.Id; $app.WaitForExit() }
           Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
           # Der Uninstaller arbeitet in einer Kopie von sich weiter.
           foreach ($i in 1..30) {
