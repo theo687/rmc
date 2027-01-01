@@ -75,6 +75,43 @@ jobs:
           done
           ls -l dist
 
+      # Installer aus derselben .exe. Inno Setup ist auf dem Runner vorinstalliert.
+      - name: Installer bauen (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $toml = Get-Content Cargo.toml -Raw
+          if ($toml -notmatch '(?s)\[workspace\.package\].*?\nversion\s*=\s*"([^"]+)"') { throw "Version in Cargo.toml nicht gefunden" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp "/DAppVersion=$($Matches[1])" "/DAppExe=$PWD\dist\rmc-desktop-${{ matrix.name }}.exe" crates\rmc-desktop\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC ist fehlgeschlagen ($LASTEXITCODE)" }
+
+      - name: Installer-Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\rust-matrix-client"
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Matrix Client.lnk"
+          $silent = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          $setup = Start-Process dist\rmc-setup-windows-x86_64.exe -ArgumentList $silent -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installation fehlgeschlagen ($($setup.ExitCode))" }
+          foreach ($path in "$dir\rmc-desktop.exe", "$dir\unins000.exe", $link) {
+            if (-not (Test-Path $path)) { throw "$path fehlt nach der Installation" }
+          }
+          $app = Start-Process "$dir\rmc-desktop.exe" -ArgumentList "--demo" -PassThru
+          Start-Sleep -Seconds 10
+          $app.Refresh()
+          if ($app.HasExited) { throw "Installierte App hat sich beendet, Exit-Code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id
+          $app.WaitForExit()
+          Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
+          # Der Uninstaller arbeitet in einer Kopie von sich weiter.
+          foreach ($i in 1..30) {
+            if (-not (Test-Path "$dir\rmc-desktop.exe") -and -not (Test-Path $link)) { break }
+            Start-Sleep -Seconds 1
+          }
+          if ((Test-Path "$dir\rmc-desktop.exe") -or (Test-Path $link)) { throw "Deinstallation hat Dateien hinterlassen" }
+
       # Startet die App mit Testdaten und prüft, dass nach 20 s ein Fenster offen ist.
       - name: Starttest (Windows)
         if: runner.os == 'Windows'
@@ -134,6 +171,14 @@ jobs:
           path: smoke/widget.png
           archive: false
           if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          path: dist/rmc-setup-windows-x86_64.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
 
       - uses: actions/upload-artifact@v7
         with:
