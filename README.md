@@ -27,6 +27,8 @@ Verbindung zum Raum. Noch nicht unterstützt: Sticker-Auswahl und Element Call.
 
 ## Fertige Programme
 
+Unter Windows reicht `rmc-setup-windows-x86_64.exe`: Der Installer richtet die App für den angemeldeten Benutzer ein (ohne Administratorrechte), mit Startmenüeintrag und Deinstallation. Ein späterer Installer aktualisiert die vorhandene Installation. Anmeldung und Einstellungen bleiben beim Deinstallieren erhalten. Da der Installer nicht signiert ist, meldet sich Windows SmartScreen: „Weitere Informationen“ → „Trotzdem ausführen“.
+
 Build-Läufe und Releases liefern die Programme einzeln, ohne Archiv: `rmc-desktop-…` ist die App, `rmc-cli-…` das Kommandozeilenwerkzeug. Unter Linux nach dem Herunterladen einmal ausführbar machen:
 
 ```sh
