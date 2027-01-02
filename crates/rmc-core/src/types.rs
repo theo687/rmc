@@ -25,6 +25,13 @@ pub enum ProfileChange {
 /// Auftrag der Oberfläche an den Kern.
 #[derive(Clone)]
 pub enum Command {
+    /// Nach einem neueren Release suchen; geht ohne Anmeldung.
+    CheckUpdate {
+        /// Auch Vorabversionen anbieten.
+        prereleases: bool,
+    },
+    /// Den Installer des gefundenen Releases laden.
+    DownloadUpdate(Update),
     Login {
         /// Servername oder URL, z. B. `https://matrix.example.org`.
         homeserver: String,
@@ -227,6 +234,14 @@ impl fmt::Debug for Command {
                 .finish_non_exhaustive(),
             Self::RestoreSession => f.write_str("RestoreSession"),
             Self::Logout => f.write_str("Logout"),
+            Self::CheckUpdate { prereleases } => f
+                .debug_struct("CheckUpdate")
+                .field("prereleases", prereleases)
+                .finish(),
+            Self::DownloadUpdate(update) => f
+                .debug_struct("DownloadUpdate")
+                .field("version", &update.version)
+                .finish_non_exhaustive(),
             Self::SendSpecial {
                 room_id,
                 kind,
@@ -370,6 +385,7 @@ impl fmt::Debug for Command {
 /// Änderung des Kerns an die Oberfläche.
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
+    Update(UpdateState),
     Session(SessionState),
     Sync(SyncState),
     /// Änderungen der Raumliste, in Reihenfolge anzuwenden.
@@ -511,6 +527,41 @@ pub struct RoomWidget {
     pub added_by: String,
     /// Die Widget-API beginnt beim Laden der Seite, nicht erst auf Bitte der Seite.
     pub wait_for_load: bool,
+}
+
+/// Ein neueres Release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    /// Z. B. „0.2.0 (Build 57)“.
+    pub version: String,
+    pub prerelease: bool,
+    /// Release-Seite im Browser.
+    pub page: String,
+    /// Windows-Installer; `None`, falls das Release keinen prüfbaren hat.
+    pub installer: Option<UpdateAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateAsset {
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateState {
+    UpToDate,
+    Available(Update),
+    CheckFailed(String),
+    /// Der Installer liegt geprüft bereit.
+    Ready {
+        update: Update,
+        installer: std::path::PathBuf,
+    },
+    DownloadFailed {
+        update: Update,
+        error: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

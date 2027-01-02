@@ -13,7 +13,8 @@ use rmc_core::{
     Attachment, AttachmentKind, Command, CoreEvent, Emoji, ListDiff, Member, MemberRole,
     MentionNames, Message, NotificationMode, ProfileChange, Reaction, RecoveryState, ReplyPreview,
     RoomChange, RoomDetails, RoomRights, RoomSummary, RoomWidget, SearchHit, Secret, SendState,
-    SessionState, Space, SyncState, TextKind, TimelineItem, TimelineKind, VerificationState,
+    SessionState, Space, SyncState, TextKind, TimelineItem, TimelineKind, Update, UpdateState,
+    VerificationState,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -761,8 +762,23 @@ fn respond(command: Command, demo: &mut Demo) -> Vec<CoreEvent> {
     };
     match command {
         Command::RestoreSession => login(false, RecoveryState::Incomplete),
+        Command::CheckUpdate { prereleases } => {
+            let state = if prereleases {
+                UpdateState::Available(Update {
+                    version: "0.2.0 (Build 57)".into(),
+                    prerelease: true,
+                    page: "https://github.com/theo687/rmc/releases".into(),
+                    installer: None,
+                })
+            } else {
+                UpdateState::UpToDate
+            };
+            vec![CoreEvent::Update(state)]
+        }
         // Zeigt nach dem Abmelden den anderen Fall: noch kein Backup.
         Command::Login { .. } => login(true, RecoveryState::Disabled),
+        // Die Demo lädt nichts herunter.
+        Command::DownloadUpdate(_) => Vec::new(),
         Command::Logout => vec![CoreEvent::Session(SessionState::LoggedOut)],
         Command::OpenRoom { room_id } => {
             let now = now_ms();

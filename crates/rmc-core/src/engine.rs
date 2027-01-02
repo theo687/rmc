@@ -21,7 +21,7 @@ use crate::timeline::OpenRoom;
 use crate::{
     Command, CoreConfig, CoreEvent, ListDiff, SessionState, SyncState, media, rooms, spaces,
 };
-use crate::{new_chat, notify, search, widgets};
+use crate::{new_chat, notify, search, update, widgets};
 
 pub(crate) type Events = UnboundedSender<CoreEvent>;
 
@@ -73,6 +73,8 @@ pub(crate) async fn run(
     events: Events,
 ) {
     let mut active: Option<Active> = None;
+    // Läuft unabhängig von der Sitzung; ein neuer Auftrag ersetzt den alten.
+    let mut updating: Option<AbortHandle> = None;
     let (expired_tx, mut expired) = tokio::sync::mpsc::unbounded_channel::<()>();
 
     loop {
@@ -93,6 +95,19 @@ pub(crate) async fn run(
 
         match command {
             None | Some(Command::Shutdown) => break,
+            Some(Command::CheckUpdate { prereleases }) => {
+                let task = tokio::spawn(update::check(prereleases, events.clone()));
+                if let Some(old) = updating.replace(task.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Some(Command::DownloadUpdate(found)) => {
+                let directory = config.data_dir.join("updates");
+                let task = tokio::spawn(update::download(directory, found, events.clone()));
+                if let Some(old) = updating.replace(task.abort_handle()) {
+                    old.abort();
+                }
+            }
             Some(Command::Login {
                 homeserver,
                 username,
@@ -628,7 +643,12 @@ async fn room_command(session: &mut Active, command: Command, events: &Events) -
                 .tasks
                 .spawn(crypto::enable_recovery(client, events.clone()));
         }
-        Command::Login { .. } | Command::RestoreSession | Command::Logout | Command::Shutdown => {
+        Command::Login { .. }
+        | Command::RestoreSession
+        | Command::Logout
+        | Command::Shutdown
+        | Command::CheckUpdate { .. }
+        | Command::DownloadUpdate(_) => {
             unreachable!("wird in `run` behandelt")
         }
     }

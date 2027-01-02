@@ -24,6 +24,7 @@ mod store;
 mod svg;
 mod timeline;
 mod types;
+mod update;
 mod widgets;
 
 use std::thread;
@@ -38,6 +39,7 @@ pub use mentions::MentionNames;
 pub use slash::{SLASH_COMMANDS, Slash, SlashCommand, parse_slash, slash_suggestions};
 pub use timeline::redacted_text;
 pub use types::*;
+pub use update::{can_self_update, current_version, launch_installer};
 pub use widgets::check_widget_url;
 
 /// Sendeseite zum Kern. Wird der letzte Handle verworfen, beendet sich der Kern.

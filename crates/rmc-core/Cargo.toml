@@ -20,6 +20,10 @@ futures-util = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Updater. Alle drei Fassungen bringt das SDK ohnehin mit.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+semver = "1"
+sha2 = "0.11"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 getrandom = "0.3"
 keyring-core = "1"

@@ -465,6 +465,8 @@ fn handle(view: &mut View, event: CoreEvent) {
             display_name,
             avatar_url,
         } => println!("* Profil: {display_name:?} {avatar_url:?}"),
+        // Das Testwerkzeug sucht nie nach Updates.
+        CoreEvent::Update(_) => {}
         CoreEvent::Encryption {
             device_verified,
             recovery,

@@ -22,6 +22,7 @@ pub mod state;
 mod theme;
 mod themes;
 mod timeline;
+mod update;
 mod viewer;
 mod webview;
 mod widgets;
